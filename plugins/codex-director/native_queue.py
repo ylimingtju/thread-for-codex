@@ -13,14 +13,21 @@ import panel_state as state
 import project_store
 
 
+def queue_cli():
+    for path in (os.environ.get("CODEX_APP_RUNTIME_CLI_PATH"),
+                 os.environ.get("THREAD_FOR_CODEX_CLI_PATH"),
+                 shutil.which("codex.exe" if os.name == "nt" else "codex")):
+        if path and Path(path).is_file():
+            return path
+    raise ValueError("没有找到本机 Codex CLI，无法入队。")
+
+
 def enqueue(actor, target, prompt, *, synced=False):
     actor, target = state.uuid_text(actor), state.uuid_text(target)
     prompt = state.label(prompt, 60000)
     if not prompt.startswith(state.DISPATCH_PREFIX) or not prompt.splitlines()[0][len(state.DISPATCH_PREFIX):].strip():
         raise ValueError("派工消息首行须包含【Director 派工】和任务标题。")
-    cli = os.environ.get("CODEX_APP_RUNTIME_CLI_PATH") or shutil.which("codex")
-    if not cli or not Path(cli).is_file():
-        raise ValueError("没有找到本机 Codex CLI，无法入队。")
+    cli = queue_cli()
     # Serialize simultaneous plugin retries. The only persistent queue is owned by Codex.
     with project_store.write_store() as registry:
         project_store.require_dispatch_target(actor, target, db=registry)
