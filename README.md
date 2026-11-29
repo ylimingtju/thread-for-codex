@@ -13,7 +13,7 @@
 
 ![Thread for Codex：主线统筹，分线追问](docs/images/github-cover.jpg)
 
-[**项目介绍视频（20 秒）**](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-v2.0-promo.mp4)
+https://github.com/user-attachments/assets/0856a18c-5c2a-4331-8852-6e93fce16e8e
 
 ![Thread for Codex v2.0 项目指挥台示意](docs/images/panel-preview-v2.0.png)
 

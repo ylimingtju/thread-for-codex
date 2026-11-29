@@ -13,7 +13,7 @@
 
 ![Thread for Codex — One project chat. Parallel threads.](docs/images/github-cover.jpg)
 
-[**Project intro video (20s)**](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-v2.0-promo.mp4)
+https://github.com/user-attachments/assets/0856a18c-5c2a-4331-8852-6e93fce16e8e
 
 ![Thread for Codex v2.0 project dashboard preview](docs/images/panel-preview-v2.0.png)
 

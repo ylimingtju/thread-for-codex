@@ -98,7 +98,7 @@ def hook_result(event):
             '看到【文件撞车预警】时，主动错开文件修改边界或安排排队。'
             '验收或答疑时先给明确结论、跨串影响和下一步建议，再附原串链接；'
             '有新拍板或分工变化随手用 project_update_memory / project_manage_threads 维护。'
-            '除非用户本轮明确要求亲办，不要直接查改业务源码或跑项目测试；严禁用 cua_repl 等桌面控制工具点击右侧面板。\n'
+            '【执行红线】用户说“帮我完成 XX”默认是下达项目目标，必须派工；严禁协调者亲自改代码、改文档、跑命令、打包或用 cua_repl 操控浏览器发版，也严禁调用内置隐形子代理（spawn_agent/subagent）绕过项目执行串。所有具体落地工作必须经 project_dispatch 派给已有执行串或 create_thread 新开项目执行串，让进度留在项目指挥台可见可追问。仅当用户明确说“不要派工，你亲自直接执行”时才可亲办；任何时候严禁用 cua_repl 点击右侧面板。\n'
         )
     if name == 'UserPromptSubmit':
         if (

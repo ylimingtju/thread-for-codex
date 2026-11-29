@@ -28,6 +28,8 @@ class WorkerReply(unittest.TestCase):
             director = context(owner, "UserPromptSubmit")
             self.assertIn("project_dispatch", director)
             self.assertIn("cua_repl", director)
+            self.assertIn("spawn_agent", director)
+            self.assertIn("不要派工", director)
             self.assertIn("project_read_thread", director)
             self.assertIn(f"({worker})：分工=核对算法", director)
             self.assertNotIn(worker, context(owner, "SessionStart", source="resume"))
