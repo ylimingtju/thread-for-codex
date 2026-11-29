@@ -68,7 +68,7 @@ def _windows_file_path(path):
     return Path("\\\\?\\" + value)
 
 
-def windows_marketplace():
+def windows_marketplace(codex):
     """Prepare the Windows checkout payload before Codex copies it into its plugin cache."""
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     market = (codex_home / "codex-director").resolve() / "windows-marketplace"
@@ -87,6 +87,7 @@ def windows_marketplace():
         server = data["mcpServers"]["director-panel"]
         server["command"] = sys.executable
         server["env_vars"].extend(["USERPROFILE", "SYSTEMROOT"])
+        server.setdefault("env", {})["THREAD_FOR_CODEX_CLI_PATH"] = codex
         config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         hooks_file = stage / PLUGIN / "hooks" / "hooks.json"
         hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
@@ -114,7 +115,7 @@ def install_local(codex):
     market = ROOT
     previous = None
     if sys.platform == "win32":
-        market = windows_marketplace()
+        market = windows_marketplace(codex)
         data = subprocess.check_output(
             [codex, "plugin", "marketplace", "list", "--json"], encoding="utf-8",
         )

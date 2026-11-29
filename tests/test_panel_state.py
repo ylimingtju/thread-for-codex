@@ -39,11 +39,14 @@ class PanelLifecycle(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=_windows_file_path(temp_root)) as directory:
             profile = temp_root / Path(directory).name / ("profile-" + "x" * 105)
             with patch.dict(environ, CODEX_HOME=str(profile)):
-                market = windows_marketplace()
-                self.assertEqual(windows_marketplace(), market)
+                market = windows_marketplace(sys.executable)
+                self.assertEqual(windows_marketplace(sys.executable), market)
             self.assertEqual(list(market.parent.glob("marketplace-*")), [])
             installed = _windows_file_path(market) / PLUGIN
             self.assertTrue((installed / "worker_reply.py").is_file())
+            config = json.loads((installed / ".mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(config["mcpServers"]["director-panel"]["env"]["THREAD_FOR_CODEX_CLI_PATH"],
+                             sys.executable)
 
     def test_worker_sync_rev_and_delta(self):
         owner, worker, sibling, outsider = (str(uuid4()) for _ in range(4))
@@ -114,7 +117,7 @@ class PanelLifecycle(unittest.TestCase):
             env = dict(environ)
             windows_hooks = None
             if sys.platform == "win32":
-                plugin = windows_marketplace() / PLUGIN
+                plugin = windows_marketplace(sys.executable) / PLUGIN
                 windows_hooks = json.loads((plugin / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
                 env["PLUGIN_ROOT"] = str(plugin)
             create_indexes(directory, [(director, "user", "Project"), (worker, "user", "Task"),
@@ -217,11 +220,13 @@ class PanelLifecycle(unittest.TestCase):
                 queue_id = str(uuid4())
                 with patch.object(panel_server.native_queue, "submit",
                                   side_effect=lambda cli, target, key, text: {"clientUserMessageId": key, "id": queue_id}) as submit, \
-                        patch.dict(environ, CODEX_APP_RUNTIME_CLI_PATH=sys.executable):
+                        patch.dict(environ, CODEX_APP_RUNTIME_CLI_PATH=str(Path(directory) / "removed-codex.exe"),
+                                   THREAD_FOR_CODEX_CLI_PATH=sys.executable):
                     self.assertTrue(panel_server.call({**call, "_meta": {}})["isError"])
                     self.assertTrue(panel_server.call({**call, "_meta": {"threadId": worker}})["isError"])
                     reply = panel_server.call(call)
                     submit.assert_called_once()
+                    self.assertEqual(submit.call_args.args[0], sys.executable)
                 result = reply["structuredContent"]
                 self.assertEqual(result["queuedSubmissionId"], queue_id)
                 db.execute("INSERT INTO thread_items VALUES(?,?,'q','mcpToolCall',?,2,2000,2000,2000)",
