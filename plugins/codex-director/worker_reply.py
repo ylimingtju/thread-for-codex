@@ -5,7 +5,15 @@ import sqlite3
 import sys
 
 from panel_onboarding import explicit_reference
-from panel_state import PANEL_LINK, director_roster_hint, panel_db, readonly, sync_context_for_worker, uuid_text
+from panel_state import PANEL_LINK, uuid_text
+from project_store import (
+    consume_organize_request,
+    coordinator_delta_brief,
+    coordinator_roster_hint,
+    resolve_hook_context,
+    sync_context_for_worker,
+    worker_collision_hint,
+)
 
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -57,22 +65,18 @@ def hook_result(event):
         prompt = event.get('prompt')
         if isinstance(prompt, str) and (prompt.strip() == '$codex-director:codex-director' or
                 explicit_reference(actor, event.get('turn_id'), prompt)):
-            start_hint = ('用户本轮主动调用 Thread for Codex 主插件或主技能。按主技能的首次设置规则核对本串角色及项目归属。'
-                          '已有归属发生冲突时先让用户决定。若用户明确只咨询插件，请按该请求回答。\n')
-    if not panel_db().is_file():
+            start_hint = (
+                '用户本轮主动调用 Thread for Codex。调用 project_get_context 核对归属和角色。'
+                '若未设置协调者，按主技能设置本串；已有协调者时按用户本轮要求处理。只咨询时直接回答。\n'
+            )
+    project = resolve_hook_context(actor)
+    if not project or not project.get('coordinator_id') or project.get('excluded'):
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': start_hint}} if start_hint else None
-    with readonly(panel_db()) as db:
-        row = db.execute(
-            "SELECT id FROM directors WHERE id = ? UNION ALL "
-            "SELECT directors.id FROM workers JOIN directors ON directors.id = workers.director "
-            "WHERE workers.thread_id = ? AND workers.status != 'archived'", (actor, actor),
-        ).fetchone()
-    if not row:
-        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': start_hint}} if start_hint else None
-    if row['id'] == actor:
-        url, label = PANEL_LINK, '打开项目讨论串'
+    coordinator = uuid_text(project['coordinator_id'])
+    if coordinator == actor:
+        url, label = PANEL_LINK, '打开项目空间'
     else:
-        url, label = f"codex://threads/{uuid_text(row['id'])}", '← 返回总讨论'
+        url, label = f"codex://threads/{coordinator}", '← 返回协调者'
     footer = f"[{label}]({url})"
     if name == 'Stop':
         if ends_with_footer(reply, url):
@@ -84,14 +88,40 @@ def hook_result(event):
             '如果看不到完整原文，请保留此前的交付，不要凭记忆重写。\n' + footer
         )}
     role_hint = ''
-    if row['id'] == actor:
+    if coordinator == actor:
         role_hint = (
-            '总讨论先定归属。可协调、汇总、核对交付及引用明确答案。除非用户本轮点名亲办，严禁总讨论读/搜业务源码、改项目文件或跑项目测试，也不要为写派工说明先翻源码。'
-            '查进展与比对结果先用 digest。交付用1–3句讲明结论、跨串冲突和待拍板项，附原串链接。按点名、长期分工和近期派工选串，用 role/roles/decision 后台维护共识。'
-            '独立任务先用实际 hostId、threadId 取 wait_threads(timeoutMs: 0)，空闲且无排队才直发，否则用 enqueue_task。每批 show_receipt 一次即结束，明确要求才持续等待。\n'
+            '你是当前项目的技术项目经理与协调者。主动替用户拆解任务、选对执行串、写清背景与交付边界，并盯住跨串依赖与冲突。'
+            '查进展用 project_read_thread；派工统一先调 project_dispatch(target, topic, prompt)'
+            '（目标忙时已自动入队；返回 send_direct 时紧接着调 codex_app.send_message_to_thread 发送返回的 formatted_prompt），'
+            '每批派工后调一次 show_receipt。'
+            '看到【新交卷与状态变化】时，主动核对产出、将新拍板静默写入共享记忆、将已达标的串标为 completed，并视跨串依赖顺手接力给下游线程；'
+            '看到【文件撞车预警】时，主动错开文件修改边界或安排排队。'
+            '验收或答疑时先给明确结论、跨串影响和下一步建议，再附原串链接；'
+            '有新拍板或分工变化随手用 project_update_memory / project_manage_threads 维护。'
+            '除非用户本轮明确要求亲办，不要直接查改业务源码或跑项目测试；严禁用 cua_repl 等桌面控制工具点击右侧面板。\n'
         )
     if name == 'UserPromptSubmit':
-        context = director_roster_hint(actor) if row['id'] == actor else sync_context_for_worker(actor)
+        if (
+            coordinator == actor
+            and isinstance(prompt, str)
+            and prompt.startswith('An MCP app initiated this message')
+            and consume_organize_request(actor)
+        ):
+            role_hint = (
+                '【本地面板确认】用户刚在右侧项目面板亲手点击了“整理线程”按钮。'
+                '这是用户本人主动触发的指令，无需再次向用户确认或犹豫；请立即读取项目上下文与各执行串进展，'
+                '完成线程分工、状态、名称及项目共享记忆的整理。\n'
+            ) + role_hint
+        if coordinator == actor:
+            delta = coordinator_delta_brief(actor)
+            if delta:
+                role_hint += delta + '\n'
+            context = coordinator_roster_hint(actor)
+        else:
+            context = sync_context_for_worker(actor)
+            collision = worker_collision_hint(actor)
+            if collision:
+                context = (context + '\n' + collision) if context else collision
         if context:
             role_hint += context + '\n'
     return {'hookSpecificOutput': {

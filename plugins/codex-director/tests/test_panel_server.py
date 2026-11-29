@@ -1,85 +1,175 @@
 """Run with Python from the plugin directory: python -B tests/test_panel_server.py."""
+from contextlib import closing
+import json
+import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import panel_server as server
 
 
-def check():
-    director = '514558bc-395b-4fd4-85de-8f771cf81c24'
-    worker = '212014b6-77c5-4a06-8e3b-1b23867f3460'
-    other = 'bec5cd75-fb52-4160-b9b9-4c44af5d43ef'
-    data = {'paired': True, 'role': 'worker', 'director_id': director, 'director_title': '总讨论',
-            'threads': [{'thread_id': worker, 'title': '核对模型', 'status': 'review'}]}
+HOST_OMITTED = object()
+
+
+def invoke(name, actor=None, host='local', **args):
+    meta = {} if host is HOST_OMITTED else {'hostId': host}
+    if actor is not None:
+        meta['threadId'] = actor
+    return server.handle('tools/call', {'name': name, 'arguments': args, '_meta': meta})
+
+
+def check_tools():
+    model = {'project_get_context', 'project_list_threads', 'project_read_thread',
+             'project_dispatch', 'project_manage_threads', 'project_update_memory', 'enqueue_task', 'show_receipt'}
+    app = {'show_entry', 'show_panel', 'open_panel_link', 'snapshot', 'open_thread', 'request_organize',
+           'copy_organize_prompt', 'set_thread_status', 'panel_manage_thread', 'panel_update_memory'}
+    assert set(server.TOOLS) == model | app
+    for tool in server.TOOLS.values():
+        visibility = tool['_meta']['ui']['visibility']
+        assert ('model' in visibility) == (tool['name'] in model)
+        assert ('app' in visibility) == (tool['name'] in app | {'show_receipt'})
+        assert tool['inputSchema']['additionalProperties'] is False
+
     panel = server.resource_content(server.PANEL)
-    assert set(server.TOOLS) == {'enqueue_task','show_entry','show_receipt','show_panel','open_panel_link',
-                                 'snapshot','open_thread','set_thread_status'}
-    assert "const groups = [['waiting','等你回复'],['running','进行中'],['review','已回复'],['completed','已完成']]" in panel['text']
-    assert 'id="ready-drawer"' in panel['text'] and '未派工旧串' in panel['text']
-    for removed in ('tab-info','card-roles','card-decisions','save_worker_roles','save_decisions','start_project_materials'):
-        assert removed not in panel['text']
-    assert server.TOOLS['show_panel']['_meta']['openai/ui']['entrypoints'] == [{'type': 'thread'}]
-    assert server.TOOLS['open_thread']['_meta']['ui']['visibility'] == ['app']
     assert panel['mimeType'] == server.MIME and '__DIRECTOR_' not in panel['text']
+    assert 'request_organize' in panel['text'] and 'ui/message' in panel['text']
+    for label in ('--fs-title:18px', '--fs-body:14px', '--fs-meta:12px',
+                  'id="coord-bar"', 'id="alerts"', 'id="buckets-active"', 'id="buckets-done"',
+                  'receipt-card', '整理线程', 'id="memory-card"', '项目共享记忆', '等你回复',
+                  '进行中', '已回复', '已完成', '⋯', '未派工旧串', '已移出协作', 'Token 用量'):
+        assert label in panel['text'], label
+    assert 'id="hud-pills"' not in panel['text']
+    style_text = panel['text'].split('<style>', 1)[1].split('</style>', 1)[0]
+    import re
+    assert not re.findall(r'font-size\s*:\s*\d+(?:\.\d+)?px', style_text)
+    assert server.TOOLS['show_panel']['_meta']['openai/ui']['entrypoints'] == [{'type': 'thread'}]
     link = server.panel_state.PANEL_LINK
     meta = server.TOOLS['open_panel_link']['_meta']
     assert meta['ui'] == {'resourceUri': server.PANEL, 'visibility': ['app']}
     assert meta['openai/ui']['entrypoints'] == [{'type': 'deepLink', 'patterns': [link]}]
-    request = {'name': 'open_panel_link', 'arguments': {'url': link}, '_meta': {'threadId': director}}
-    with patch.object(server.panel_state, 'snapshot', return_value={**data, 'role': 'director'}) as read:
-        assert server.handle('tools/call', request)['structuredContent']['director_id'] == director
-        read.assert_called_once_with(actor=director, view_key=None, include_usage=True)
-        read.reset_mock()
-        assert server.call({**request, '_meta': {}})['isError']
-        for args in ({'url': link + '?director=' + director}, {'url': link, 'view_key': 'other'}, {}):
-            try:
-                server.call({**request, 'arguments': args})
-            except server.ProtocolError as exc:
-                assert exc.code == -32602
-            else:
-                raise AssertionError('unexpected panel link accepted')
-        read.assert_not_called()
-        assert server.call({**request, '_meta': {'threadId': other}})['isError']
-        read.return_value = data
-        denied = server.call({**request, '_meta': {'threadId': worker}})
-        assert denied['isError'] and 'structuredContent' not in denied
-    with patch.object(server.sys, 'platform', 'darwin'), patch.object(
-        server.panel_state, 'snapshot', return_value=data
-    ) as read, patch.object(subprocess, 'run') as launch:
-        result = server.call({'name': 'open_thread', 'arguments': {'view_key': 'test', 'thread_id': director}, '_meta': {'threadId': worker}})
-        read.assert_called_with(actor=worker, view_key='test', include_usage=False)
-        assert result['structuredContent']['opened']
-        assert launch.call_args.args[0] == ['/usr/bin/open', '-b', 'com.openai.codex', 'codex://threads/' + director]
-        for forbidden in [other, 'https://example.com', '']:
-            try:
-                server.open_registered(data, forbidden)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError('unexpected navigation')
+
+
+def fixture(directory, actors):
+    with closing(sqlite3.connect(Path(directory) / 'state_5.sqlite')) as db, db:
+        db.execute('''CREATE TABLE threads(id PRIMARY KEY, thread_source, source, archived,
+                      archived_at, name, project_id)''')
+        db.executemany("INSERT INTO threads VALUES(?, 'user', 'vscode', 0, NULL, ?, ?)", actors)
+    with closing(sqlite3.connect(Path(directory) / 'thread_history_1.sqlite')) as db, db:
+        db.execute('''CREATE TABLE thread_turns(thread_id, turn_id, status, started_at,
+                      completed_at, rollout_ordinal, final_agent_item_id)''')
+        db.execute('''CREATE TABLE thread_items(thread_id, turn_id, item_id, item_type, item_json,
+                      rollout_ordinal, created_at_ms, started_at_ms, completed_at_ms)''')
+
+
+def check_permissions(directory):
+    director, worker, other, turn = [str(uuid4()) for _ in range(4)]
+    fixture(directory, [(director, '协调串', 'project-main'), (worker, '核对模型', 'project-main'),
+                        (other, '其他项目', 'project-other')])
+    assert invoke('project_get_context', director)['structuredContent']['coordinator_id'] is None
+    assert invoke('project_manage_threads', director, thread_id=worker, set_coordinator=True)['isError']
+    assert invoke('project_manage_threads', director, set_coordinator=True, alias='混入修改')['isError']
+    assert invoke('project_manage_threads', director, set_coordinator=True)['structuredContent']['coordinator_id'] == director
+    context = invoke('project_get_context', director)['structuredContent']
+    assert 'view_key' not in context
+    key = invoke('snapshot', director)['structuredContent']['view_key']
+    revision = context['rev']
+    paired = invoke('snapshot', view_key=key)['structuredContent']
+    assert paired['project_id'] == context['project_id'] and paired['can_edit'] is False
+    assert invoke('open_panel_link', worker, url=server.panel_state.PANEL_LINK)['structuredContent']['coordinator_id'] == director
+    assert invoke('open_panel_link', url=server.panel_state.PANEL_LINK)['isError']
+    assert invoke('snapshot', worker)['structuredContent']['can_edit'] is True
+    without_host = invoke('snapshot', worker, host=HOST_OMITTED)['structuredContent']
+    assert without_host['project_id'] == context['project_id'] and without_host['can_edit'] is True
+    assert invoke('project_manage_threads', director, host=HOST_OMITTED, thread_id=worker,
+                  role_note='核对模型')['structuredContent']['coordinator_id'] == director
+    assert invoke('project_update_memory', director, host=HOST_OMITTED,
+                  brief='')['structuredContent']['coordinator_id'] == director
+    assert invoke('project_manage_threads', other, host=HOST_OMITTED, thread_id=worker,
+                  role_note='跨项目')['isError']
+    assert invoke('project_update_memory', turn, host=HOST_OMITTED, brief='未知身份')['isError']
+    assert invoke('project_read_thread', worker, thread_id=other)['isError']
+    assert invoke('project_read_thread', director, target='核对模型')['structuredContent']['threads'][0]['thread_id'] == worker
+    assert invoke('project_dispatch', worker, target='协调串', topic='越权', prompt='测试')['isError']
+    dispatched = invoke('project_dispatch', director, target='核对模型', topic='测试派工', prompt='请核对')['structuredContent']
+    assert dispatched['action'] == 'send_direct' and dispatched['threadId'] == worker
+    assert invoke('project_manage_threads', director, thread_id=other, alias='跨项目')['isError']
+    assert invoke('project_manage_threads', worker, thread_id=worker, role_note='擅自修改')['isError']
+    assert invoke('project_manage_threads', worker, thread_id=worker, set_coordinator=True)['isError']
+    assert invoke('project_update_memory', worker, brief='越权')['isError']
+    assert invoke('panel_manage_thread', host=None, thread_id=worker, alias='未配对')['isError']
+    assert invoke('panel_manage_thread', worker, host='ssh-test', thread_id=worker, alias='非本机')['isError']
+    assert invoke('panel_manage_thread', worker, host=None, thread_id=worker, alias='身份不全')['isError']
+    assert invoke('panel_update_memory', other, brief='', decisions=[{'content': '错误来源',
+                                                                   'source_thread_id': worker}])['isError']
+
+    edited = invoke('panel_manage_thread', worker, host=HOST_OMITTED, thread_id=worker,
+                    alias='模型', role_note='核对约束')['structuredContent']
+    assert edited['rev'] > revision
+    assert next(row for row in edited['threads'] if row['thread_id'] == worker)['alias'] == '模型'
+    memory = invoke('panel_update_memory', worker, host=HOST_OMITTED,
+                    brief='项目目标', decisions=[{'content': '固定基准',
+                     'source_thread_id': worker}], expected_rev=edited['rev'])['structuredContent']
+    assert memory['rev'] > edited['rev'] and memory['brief'] == '项目目标'
+    preserved = invoke('panel_update_memory', worker, brief=memory['brief'], decisions=[
+        {key: memory['decisions'][0][key] for key in ('id', 'content', 'source_thread_id')}
+    ], expected_rev=memory['rev'])['structuredContent']
+    assert preserved['rev'] == memory['rev'] and preserved['decisions'] == memory['decisions']
+    assert invoke('panel_update_memory', worker, brief='', decisions=[], expected_rev=edited['rev'])['isError']
+
+    with closing(sqlite3.connect(Path(directory) / 'thread_history_1.sqlite')) as history, history:
+        history.execute("INSERT INTO thread_turns VALUES(?,?,'inProgress',1,NULL,1,NULL)", (worker, turn))
+        request = json.dumps({'content': [{'type': 'text', 'text': '将此线程作为本项目的总讨论。'}]})
+        history.execute("INSERT INTO thread_items VALUES(?,?,'tool','functionCallOutput',?,1,1,1,1)",
+                        (worker, turn, request))
+    assert invoke('project_manage_threads', worker, set_coordinator=True)['isError']
+    with closing(sqlite3.connect(Path(directory) / 'thread_history_1.sqlite')) as history, history:
+        history.execute("INSERT INTO thread_items VALUES(?,?,'user','userMessage',?,2,2,2,2)", (worker, turn, request))
+    assert invoke('project_manage_threads', worker, set_coordinator=True, role_note='混入修改')['isError']
+    changed = invoke('project_manage_threads', worker, set_coordinator=True)['structuredContent']
+    assert changed['coordinator_id'] == worker
+
+    excluded = invoke('panel_manage_thread', worker, thread_id=director, excluded=True)['structuredContent']
+    assert next(row for row in excluded['threads'] if row['thread_id'] == director)['excluded']
+    assert invoke('project_read_thread', worker, thread_id=director)['isError']
+    assert invoke('panel_manage_thread', director, thread_id=director, excluded=False)['isError']
+    assert not invoke('panel_manage_thread', worker, thread_id=director, excluded=False).get('isError')
+
+    snap = invoke('snapshot', worker)['structuredContent']
+    assert isinstance(snap['collisions'], list)
+    assert isinstance(snap['audit'], dict) and 'count' in snap['audit'] and 'items' in snap['audit']
+    assert invoke('request_organize', worker)['structuredContent']['ok']
+    assert server.project_store.consume_organize_request(worker)
+    assert not server.project_store.consume_organize_request(worker)
+    assert invoke('request_organize', director)['isError']
+    with patch.object(server.sys, 'platform', 'darwin'), patch.object(subprocess, 'run') as launch:
+        copied = invoke('copy_organize_prompt', director)['structuredContent']
+        assert copied['copied'] and copied['prompt'] == server.ORGANIZE_PROMPT
+        assert launch.call_args.args[0] == ['/usr/bin/pbcopy']
+        launch.side_effect = OSError()
+        assert not invoke('copy_organize_prompt', director)['structuredContent']['copied']
+    with patch.object(server.sys, 'platform', 'darwin'), patch.object(subprocess, 'run') as launch:
+        opened = invoke('open_thread', worker, thread_id=director)['structuredContent']
+        assert opened['opened'] and opened['url'] == 'codex://threads/' + director
+        assert invoke('open_thread', worker, thread_id=other)['isError']
         launch.assert_called_once()
-        launch.side_effect = OSError()
-        assert server.open_registered(data, worker) == {'opened': False, 'url': 'codex://threads/' + worker, 'title': '核对模型'}
-        data['threads'][0]['status'] = 'archived'
-        assert server.call({'name': 'open_thread', 'arguments': {'thread_id': worker}, '_meta': {'threadId': worker}})['isError']
-
+        assert launch.call_args.args[0] == ['/usr/bin/open', '-b', 'com.openai.codex', opened['url']]
     with patch.object(server.sys, 'platform', 'win32'), patch.object(server.os, 'startfile', create=True) as launch:
-        result = server.open_registered(data, director)
-        assert result == {'opened': True, 'url': 'codex://threads/' + director, 'title': '总讨论'}
-        try:
-            server.open_registered(data, worker)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError('archived thread opened')
-        launch.assert_called_once_with('codex://threads/' + director)
+        opened = invoke('open_thread', worker, thread_id=director)['structuredContent']
+        launch.assert_called_once_with(opened['url'])
         launch.side_effect = OSError()
-        assert not server.open_registered(data, director)['opened']
-
+        assert not invoke('open_thread', worker, thread_id=director)['structuredContent']['opened']
+    with closing(sqlite3.connect(Path(directory) / 'state_5.sqlite')) as db, db:
+        db.execute("UPDATE threads SET archived=1 WHERE id=?", (director,))
+    assert invoke('open_thread', worker, thread_id=director)['isError']
 
 
 if __name__ == '__main__':
-    check()
+    check_tools()
+    with TemporaryDirectory() as directory, patch.dict(os.environ, CODEX_HOME=directory):
+        check_permissions(directory)

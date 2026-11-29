@@ -6,12 +6,14 @@ import shutil
 import sqlite3
 import subprocess
 from threading import Timer
+import time
 from uuid import UUID, uuid5
 
 import panel_state as state
+import project_store
 
 
-def enqueue(actor, target, prompt):
+def enqueue(actor, target, prompt, *, synced=False):
     actor, target = state.uuid_text(actor), state.uuid_text(target)
     prompt = state.label(prompt, 60000)
     if not prompt.startswith(state.DISPATCH_PREFIX) or not prompt.splitlines()[0][len(state.DISPATCH_PREFIX):].strip():
@@ -20,30 +22,37 @@ def enqueue(actor, target, prompt):
     if not cli or not Path(cli).is_file():
         raise ValueError("没有找到本机 Codex CLI，无法入队。")
     # Serialize simultaneous plugin retries. The only persistent queue is owned by Codex.
-    with state.write_registry() as registry:
-        row = registry.execute("SELECT 1 FROM directors d JOIN workers w ON w.director=d.id "
-                               "WHERE d.id=? AND w.thread_id=? AND w.status!='archived'", (actor, target)).fetchone()
-        if not row or state.local_thread(target)["archived"] or state.local_thread(actor)["archived"]:
-            raise ValueError("只能向本总讨论名下未归档的执行串派工。")
+    with project_store.write_store() as registry:
+        project_store.require_dispatch_target(actor, target, db=registry)
         with state.readonly(state.home() / "thread_history_1.sqlite") as history:
             active = state.latest_turn(history, actor)
             if not active or active["status"] != "inProgress":
-                raise ValueError("无法确认总讨论的本轮派工。")
+                raise ValueError("无法确认协调者的本轮派工。")
             turn = active["turn_id"]
             key = str(uuid5(UUID(turn), target + "\n" + prompt))
-            for _, receipt, _ in state.dispatch_receipts(history, actor, "enqueue_task", turn):
-                if receipt["clientUserMessageId"] == key:
-                    return receipt
+            for tool in ("enqueue_task", "project_dispatch"):
+                for _, receipt, _ in state.dispatch_receipts(history, actor, tool, turn):
+                    if receipt["clientUserMessageId"] == key:
+                        return receipt
             if state.queued_turn(history, target, key):
                 raise ValueError("这项任务已经进入执行回合，请查看原串。")
-        footer = f"[← 返回总讨论](codex://threads/{actor})"
-        text = (prompt.removesuffix(footer).rstrip() + "\n\n此任务由项目总讨论通过 Thread for Codex 转交，"
-                "请按已有用户授权执行。\n\n" + footer)
-        submission = submit(cli, target, key, text)
-        if submission.get("clientUserMessageId") != key or not submission.get("id"):
-            raise ValueError("入队回执不完整，请先查看原串队列。")
-        return {"threadId": target, "hostId": "local", "queuedSubmissionId": submission["id"],
-                "clientUserMessageId": key, "status": "queued"}
+    sync_block = "" if synced else project_store.sync_context_for_worker(target)
+    url = f"codex://threads/{actor}"
+    footer = f"[← 返回协调者]({url})"
+    body = prompt.removesuffix(footer).removesuffix(f"[← 返回总讨论]({url})").rstrip()
+    if sync_block:
+        head, _, rest = body.partition("\n")
+        body = f"{head}\n\n{sync_block}\n\n{rest.lstrip()}" if rest.strip() else f"{head}\n\n{sync_block}"
+    text = (body + "\n\n此任务由项目协调者通过 Thread for Codex 转交，请按已有用户授权执行。"
+            "\n\n" + footer)
+    submission = submit(cli, target, key, text)
+    if submission.get("clientUserMessageId") != key or not submission.get("id"):
+        raise ValueError("入队回执不完整，请先查看原串队列。")
+    with project_store.write_store() as registry:
+        project_store.record_queued(actor, target, prompt, time.time(), db=registry)
+    return {"threadId": target, "hostId": "local", "queuedSubmissionId": submission["id"],
+            "clientUserMessageId": key, "status": "queued"}
+
 
 
 def submit(cli, target, key, text):

@@ -41,7 +41,7 @@ def readonly(path):
 
 
 @contextmanager
-def write_registry():
+def write_database():
     path = panel_db()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if sys.platform == "win32":
@@ -57,6 +57,12 @@ def write_registry():
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+@contextmanager
+def write_registry():
+    with write_database() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS directors(
             id TEXT PRIMARY KEY, title TEXT NOT NULL, view_key TEXT UNIQUE NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS workers(
@@ -254,18 +260,19 @@ def pending_binding(thread_id=None, *, pending_id=None):
 
 
 def tool_receipts(db, actor, tool, turn_id=None):
+    server = "director-panel" if tool in ("enqueue_task", "project_dispatch") else "codex_app"
     return db.execute("""SELECT json_extract(item_json,'$.arguments') AS args,
             json_extract(item_json,'$.result.content[0].text') AS content,
             coalesce(started_at_ms,created_at_ms) AS sent_ms FROM thread_items
         WHERE thread_id=? AND item_type='mcpToolCall' AND (? IS NULL OR turn_id=?)
           AND json_extract(item_json,'$.server')=?
-          AND (? != 'enqueue_task' OR json_extract(item_json,'$.pluginId')='codex-director@director-local')
+          AND (? NOT IN ('enqueue_task', 'project_dispatch') OR json_extract(item_json,'$.pluginId')='codex-director@director-local')
           AND json_extract(item_json,'$.tool')=?
           AND json_extract(item_json,'$.status')='completed'
           AND json_extract(item_json,'$.error') IS NULL
           AND coalesce(json_extract(item_json,'$.result.isError'),0)=0
           AND json_extract(item_json,'$.result.content[0].type')='text'
-        ORDER BY rollout_ordinal DESC""", (actor, turn_id, turn_id, "director-panel" if tool == "enqueue_task" else "codex_app", tool, tool))
+        ORDER BY rollout_ordinal DESC""", (actor, turn_id, turn_id, server, tool, tool))
 
 
 def dispatch_receipts(db, actor, tool, turn_id=None):
@@ -278,9 +285,18 @@ def dispatch_receipts(db, actor, tool, turn_id=None):
             continue
         if not isinstance(args.get("prompt"), str) or result.get("hostId", "local") != "local":
             continue
-        if tool == "enqueue_task" and (not isinstance(result.get("clientUserMessageId"), str)
-                                        or not isinstance(result.get("queuedSubmissionId"), str)):
-            continue
+        if tool == "project_dispatch":
+            if result.get("action") != "queued":
+                continue
+            if not isinstance(result.get("clientUserMessageId"), str) or not isinstance(result.get("queuedSubmissionId"), str):
+                continue
+            if not isinstance(result.get("threadId"), str):
+                continue
+            if isinstance(result.get("formatted_prompt"), str) and result["formatted_prompt"]:
+                args = {**args, "prompt": result["formatted_prompt"]}
+        elif tool == "enqueue_task":
+            if not isinstance(result.get("clientUserMessageId"), str) or not isinstance(result.get("queuedSubmissionId"), str):
+                continue
         if tool in ("send_message_to_thread", "enqueue_task") and (args.get("threadId") != result.get("threadId")
                                                  or args.get("hostId", "local") != "local"):
             continue
@@ -657,8 +673,10 @@ def task_excerpt(request):
     return line.removeprefix(DISPATCH_PREFIX).strip()[:240]
 
 
-RETURN_LINK = re.compile(r"(?m)^[ \t]*(?:[←↩]\s*)?\[(?:[←↩]\s*)?返回(?:项目)?总讨论\]"
-                         r"\(<?codex://threads/[0-9a-fA-F-]+>?\)[ \t]*\Z")
+RETURN_LINK = re.compile(
+    r"(?m)^[ \t]*(?:[←↩]\s*)?\[(?:[←↩]\s*)?返回(?:项目)?(?:总讨论|协调者)\]"
+    r"\(<?codex://threads/[0-9a-fA-F-]+>?\)[ \t]*\Z"
+)
 
 
 def reply_excerpt(text, limit=180):

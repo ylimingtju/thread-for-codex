@@ -1,8 +1,87 @@
 # Thread for Codex · 版本记录 / Release notes
 
+## v2.0.0
+
+[macOS v2.0.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-macos.zip) · [Windows v2.0.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-windows.zip) · [项目介绍视频 / Project intro video](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-v2.0-promo.mp4)
+
+![Thread for Codex v2.0 项目指挥台 / Project dashboard](docs/images/panel-preview-v2.0.png)
+
+### 简体中文（v1 → v2.0）
+
+**一句话概括**：如果说 v1 是帮你把多个 Codex 对话“列成一张清单”，那么 **v2.0 真正让它变成了一座能自己运转的项目指挥台**——协调者更聪明、后台会自动盯进度和防撞车，界面也彻底瘦身，把该系统操心的事全收进后台，把最清爽的体验留给你。
+
+#### 1. 从“围绕单条对话”升级为真正的“项目空间”
+- **v1 的痛点**：旧版强绑定在最初那一条“总讨论”上，项目里原有的其他聊天不好自然归拢进来，不同项目之间也容易混在一起。
+- **v2.0 怎么解决**：直接按 Codex 原生项目识别，同一个项目里未归档的主聊天自动纳入协作，不同项目之间彻底隔离。遇到和当前任务无关的对话，可以一键移出协作，需要时随时恢复。
+
+#### 2. 协调者真正会拆活、会派工，不再当“传话筒”
+- **v1 的痛点**：以前协调者经常把你的一句话原封不动转发给执行串，或者自己闷头去翻代码；多个线程同时干活时，忙闲怎么判断、排队怎么处理都容易乱。
+- **v2.0 怎么解决**：
+  - 每次派活统一走智能派工入口：协调者会先帮你拆解目标、补全背景和修改边界再发出去；目标线程空闲就直接发送，正忙就自动排进原生队列。
+  - 协调者每次开口都会自动带上最新的项目成员分工与已定规则，不再靠猜；查进展时直接读取各线程的纯净问答，先给你明确结论和下一步建议，再附原对话链接。
+
+#### 3. 后台三套全自动机制：盯交卷、防撞车、查乱象
+这是 v2.0 最核心的升级——**不需要你手动配置，平时完全安静，有事才会出声**。
+
+- **自动感知交卷并接力**
+  - **痛点**：执行串干完活了协调者并不知道，总得你来回传话“A 做完了，去验收一下再通知 B”。
+  - **解决**：系统会自动记住协调者上次看过哪儿。只要有执行串刚刚完成回复或卡住，协调者下次醒来时就会自动看到最新结论和改动过的文件，顺手就能核对结果、把新拍板写进共享记忆、标为已完成，并把成果接力给下游线程。
+- **静默文件撞车雷达**
+  - **痛点**：多线程并行改代码，最隐蔽的坑就是两个线程改了同一份文件、互相覆盖。
+  - **解决**：后台自动比对活跃线程近期修改过的文件。没撞车时界面零提示；一旦发现两个活跃线程碰了同一份文件，系统会自动提醒协调者和相关线程错开修改，并在右侧面板顶部浮出精准提醒。
+- **零消耗项目自检 + 一键自动整理**
+  - **痛点**：项目跑久了难免分工重叠、旧线程忘了收尾，往往乱成一团才想起来收拾；而且以前点完整理按钮还得手动复制粘贴发指令。
+  - **解决**：后台不花 Token 就能自动检查出“文件撞车、超过 48 小时未更新、未记分工、疑似分工重叠”等问题，只在查出问题时给顶部「整理线程」按钮亮个小数字提示。点一下按钮，协调者立刻自动开始整理分工、把旧串里还有用的结论沉淀到共享记忆并移出冗余对话，不用复制粘贴，也不会反问确认。
+
+#### 4. 「项目共享记忆」自动同步，不用反复交代背景
+- **v1 的痛点**：项目里刚定下新方案，其他正在干活的线程浑然不知，还是按老要求继续改。
+- **v2.0 怎么解决**：新增结构化的「项目共享记忆」（记录项目目标、已确认的决定及来源对话）。不管是在聊天里拍板，还是在右侧面板直接编辑，只要记忆一更新，其他执行串下次被唤醒时就会自动收到增量同步。
+
+#### 5. 轻量化视觉重塑：三档字号、清晰主次、卡片回执
+- **v1 的痛点**：界面混用了 8 种零散字号，顶部堆了太多元素，打开面板一眼抓不住重点；聊天气泡里的派工回执只是几行纯文本。
+- **v2.0 怎么解决**：
+  - **严格收敛为三档字号**：`18px`（项目主标题）/ `14px`（分组标题、线程名、共享记忆正文、Token 总量）/ `12px`（顶栏按钮与角标、摘要、时间分工和各类提示），版面整齐克制。
+  - **极简开头与更顺手的阅读顺序**：拿掉了多余的顶部装饰，最上方只留“项目标题 + 整理线程”一行；板块按工作主次排布为 `等你回复 → 进行中 → 已回复 → 项目共享记忆 → Token 用量 → 已完成`，没有内容的旧串和已移出协作抽屉自动隐藏。
+  - **更直观的状态分层**：「等你回复」带暖琥珀色左侧亮边，1 秒锁定唯一需要你介入的事；「进行中」带轻柔呼吸光点；聊天气泡里的派工回执也升级为同风格的微边框状态卡片。
+
+#### 升级方式
+在项目根目录运行 `python3 install.py`（Windows 运行 `py -3 .\install.py`）即可无缝升级至 `2.0.0`。已有项目和历史聊天完全保留，升级后请完全退出并重新打开 Codex 桌面端（若提示重新信任 Hooks 请确认信任）。
+
+---
+
+### English (v1 → v2.0)
+
+**In one sentence**: If v1 helped you list your Codex chats in one place, **v2.0 turns it into a self-running project command center**—the coordinator knows how to plan and route work, background checks watch deliveries and file collisions for you, and the sidebar is stripped down to stay calm and effortless.
+
+#### 1. From "anchored to one chat" to a true Project Space
+- **v1 pain point**: The older version was tightly bound to a single starting thread, making it awkward to pull in other chats from the same project or keep projects cleanly separated.
+- **What v2.0 does**: Threads are grouped automatically by Codex's native project ID, with strict isolation across projects. Unrelated chats can be excluded from collaboration in one click and restored anytime.
+
+#### 2. A coordinator that plans and delegates instead of forwarding one-liners
+- **v1 pain point**: The coordinator often forwarded vague user prompts verbatim or wandered into editing code itself, while busy/queued worker states were easy to lose track of.
+- **What v2.0 does**:
+  - Dispatches go through a unified flow: the coordinator breaks down goals, adds context and edit boundaries, sends immediately when a worker is idle, or queues natively when busy.
+  - Every coordinator turn sees an up-to-date roster and confirmed decisions, and reads concise Q&A digests from workers to report clear conclusions and next steps with original thread links.
+
+#### 3. Three quiet background automations: delivery awareness, collision radar, and health audit
+- **Automatic delivery awareness & relay**: Tracks what the coordinator has already reviewed. Whenever a worker finishes a new reply or gets blocked, the coordinator automatically sees the summary and modified files on its next wake-up, so it can verify outputs, save new decisions, mark the thread completed, and relay work downstream without manual hand-holding.
+- **Silent file collision radar**: Reads local `fileChange` records to spot when two or more active workers edit the same file. Completely invisible when everything is clean; surfaces a subtle warning to the coordinator, involved workers, and the top of the sidebar only when a collision actually happens.
+- **Zero-token health audit + one-click organization**: Checks locally for file collisions, stale active threads (>48h), missing roles, and overlapping responsibilities. When issues are found, a small count badge appears on the **整理线程** button—one click triggers the coordinator directly with zero copy-pasting or confirmation back-and-forth.
+
+#### 4. Structured Shared Project Memory with automatic delta sync
+- **v1 pain point**: Changing direction in the main chat left parallel workers stuck on outdated assumptions.
+- **What v2.0 does**: Stores the project goal and confirmed decisions (with source links) locally and automatically syncs only the latest changes to workers on their next turn.
+
+#### 5. Lightweight visual polish: 3-tier typography & card receipts
+- **Strict 3-tier type scale**: Converged from 8 scattered sizes down to `18px` (project title), `14px` (group headers, thread titles, memory body, token total), and `12px` (header actions, two-line summaries, timestamps/roles, alerts).
+- **Clean opening & prioritized layout**: Single-line borderless header (`title + 整理线程`), ordered by priority (`Waiting for you` → `In progress` → `Replied` → `Shared Memory` → `Token Usage` → `Completed`), plus card-style inline dispatch receipts.
+
+#### Upgrading
+Run `python3 install.py` on macOS (or `py -3 .\install.py` on Windows) from the repository root, then restart the Codex desktop app and re-trust hooks if prompted. Existing projects and chat history are preserved.
+
 ## v1.4.0 · macOS
 
-[macOS v1.4.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.4.0/thread-for-codex-macos.zip) · [Windows v1.2.1 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.2.1/thread-for-codex-windows.zip)
+[macOS v1.4.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.4.0/thread-for-codex-macos.zip)
 
 ### **简体中文（v1.3 → v1.4 更新说明）**
 
@@ -30,7 +109,7 @@ Extract the macOS ZIP and run `python3 install.py`. The installed sidebar was ch
 
 ## v1.3 · macOS
 
-[macOS v1.3（ZIP）](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.3/thread-for-codex-macos.zip) · [Windows v1.2.1（ZIP）](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.2.1/thread-for-codex-windows.zip)
+[macOS v1.3（ZIP）](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.3/thread-for-codex-macos.zip)
 
 ### 中文
 
@@ -41,7 +120,7 @@ Extract the macOS ZIP and run `python3 install.py`. The installed sidebar was ch
 - **右栏区分已回复与已完成。** 等待答复和受阻任务归到「等你回复」，排队和准备中的任务归到「待执行」。每条显示一行标题、最多两行摘要和时间，优先用本轮登记的进展或交付，缺少摘要时显示本轮任务首行。在标题旁的「⋯」菜单标为已完成，或在「已完成」中重新打开。重新打开回到「已回复」，保留摘要，收到新追问才开始任务。运行中、有排队项或状态未确认时暂不可手动标记。
 - **精简提示与交接。** 合并重复规则，首次设置和旧串操作按需读取，同串续派只交接本轮变化。相对 v1.3 精简前的草稿，每轮角色提示从 411 字符减至 295 字符，三份规则文档合计从 10,587 字符减至 6,713 字符。授权、队列、回执、状态和导航约定继续适用。尚无实际 Token 用量对比。
 
-解压 macOS ZIP 后运行 `python3 install.py`。安装元数据里的 `1.3.0` 对应对外版本及标签 `v1.3`。Windows 当前可下载版本为 v1.2.1。
+解压 macOS ZIP 后运行 `python3 install.py`。安装元数据里的 `1.3.0` 对应对外版本及标签 `v1.3`。
 
 已有验证覆盖本机隔离环境中的入队、独立新回合和重复请求，以及面板状态相关检查。Codex 桌面端从点选插件到接入旧串、实际派工与右栏菜单点按尚未完成实测。v1.3 尚无 Windows 真机验证。
 
@@ -54,7 +133,7 @@ Extract the macOS ZIP and run `python3 install.py`. The installed sidebar was ch
 - **Distinguish replies from completed work in the sidebar.** Threads awaiting an answer or blocked appear under **等你回复** (Waiting for you). Queued and preparing work appears under **待执行** (Pending). Each row shows a title, up to two lines of summary, and a time. It uses the current turn's recorded progress or delivery, or the first line of the task when there is no summary. Use the **⋯** menu to mark a replied thread complete or reopen a completed one. Reopening returns it to **已回复** (Replied), keeps its summary, and waits for a follow-up before any work starts. Manual changes require an idle worker with a confirmed turn and no queued tasks.
 - **Shorter prompts and handoffs.** The rules remove repeated instructions, keep setup and chat management details available on demand, and pass along the changes for each follow-up. Compared with the earlier v1.3 draft, the per-turn role prompt went from 411 to 295 characters and the three rule files from 10,587 to 6,713 characters. The rules for authorization, the queue, receipts, status, and links still apply. Actual token usage has yet to be measured.
 
-Extract the macOS ZIP and run `python3 install.py`. The installer metadata shows `1.3.0` for the release and tag named `v1.3`. The current Windows download is v1.2.1.
+Extract the macOS ZIP and run `python3 install.py`. The installer metadata shows `1.3.0` for the release and tag named `v1.3`.
 
 Previous checks covered queueing, independent turns, and repeated requests in an isolated local environment, as well as sidebar status handling. The full desktop flow from selecting the plugin through adding chats, dispatching work, and using the sidebar menu has yet to be tested. v1.3 has yet to be tested on Windows.
 
@@ -62,7 +141,7 @@ Previous checks covered queueing, independent turns, and repeated requests in an
 
 ## 1.2.1 · macOS / Windows
 
-[macOS v1.2.1（ZIP）](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.2.1/thread-for-codex-macos.zip) · [Windows v1.2.1（ZIP）](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.2.1/thread-for-codex-windows.zip)
+[macOS v1.2.1（ZIP）](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.2.1/thread-for-codex-macos.zip)
 
 Windows 安装包来自 momo-land 验证的提交 [`c1eb6dd`](https://github.com/ylimingtju/thread-for-codex/tree/c1eb6dd0d83b2fdb722032454e4ea4e3568649f5)。Windows 11 实测覆盖从 v1.1.0 升级保留已有登记，以及登录桌面端后的设置、派工和回执跳转。[实测记录](https://github.com/ylimingtju/thread-for-codex/pull/3)
 
@@ -126,11 +205,11 @@ After upgrading, review and trust the plugin’s `SessionStart`, `UserPromptSubm
 
 ## 1.1.0 · macOS / Windows
 
-[下载 macOS v1.1.0 / Download for macOS](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.1.0/thread-for-codex-macos.zip) · [当前 Windows 下载 / Current Windows download](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.2.1/thread-for-codex-windows.zip)
+[下载 macOS v1.1.0 / Download for macOS](https://github.com/ylimingtju/thread-for-codex/releases/download/v1.1.0/thread-for-codex-macos.zip)
 
-当时的 Windows 安装包来自提交 `5bd50f4`。安装、升级和返回链接已有 Windows 11 测试记录，登录桌面后的人工点按仍待确认。[更新说明、测试记录与使用指南](docs/release-v1.1.0.md#zh)
+当时的 Windows 安装包来自提交 `5bd50f4`。安装、升级和返回链接已有 Windows 11 测试记录，当时尚未核实登录桌面后的人工点按。[更新说明、测试记录与使用指南](docs/release-v1.1.0.md#zh)
 
-The Windows v1.1.0 ZIP used commit `5bd50f4`. Installation, upgrades, and worker return links were tested on Windows 11. A click-through in the signed-in desktop app is pending. [Release notes, test results, and user guide](docs/release-v1.1.0.md#en)
+The Windows v1.1.0 ZIP used commit `5bd50f4`. Installation, upgrades, and worker return links were tested on Windows 11. The initial test did not include a click-through in the signed-in desktop app. [Release notes, test results, and user guide](docs/release-v1.1.0.md#en)
 
 总讨论直接回答有明确出处的已有结论，把需要新判断或修改的工作分派给执行串。续派时沿用原串上下文，回报时概括本轮结果并保留原串入口。九个专项技能仍可按需调用，普通派工省去流程声明和重复记录。新旧执行串在每条面向用户的答复末尾提供「← 返回总讨论」链接。
 

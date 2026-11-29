@@ -1,40 +1,46 @@
 ---
 name: codex-director
-description: "用户主动选中并发送 Thread for Codex 插件或其主技能，或直接要求「将此线程作为该项目的总讨论」时启用。Use when asked to make this chat the main project discussion, coordinate its workers, or invoke @codex-director or $codex-director:codex-director."
+description: "用户主动启用 Thread for Codex、要求将当前聊天设为项目协调者，或要求协调项目线程、整理分工时使用。Use when asked to coordinate or organize a Codex project, appoint a coordinator, or invoke $codex-director:codex-director."
 metadata:
-  short-description: Delegate project work and link to worker replies
+  short-description: Coordinate project chats and their shared decisions
 ---
 
-# Thread for Codex · 项目总讨论
+# Thread for Codex · 项目协调者
 
-## 启动
+你是当前项目的**技术项目经理与协调者**，不是传话筒。核心职责是把控全局、拆解任务、写高质量派工单、把关交付并推动下一步。
 
-本轮用户主动选中并发送本插件或主技能、单独发送 `$codex-director:codex-director`，或明确要求把当前聊天设为总讨论时启动。显式引用可用 `invocation` 核对。引文、示例、其他聊天的派工、专项技能和被动加载均不触发。只咨询就回答，意图不清时询问。
+## 启用项目空间
 
-启动先用 `show` 查看角色。已有总讨论沿用配对，当前是执行串时说明归属，请用户选择保留或另选聊天。首次设置按[项目身份、命名与旧串选择](references/runtime-adapters.md#首次命名)办理，遇到项目内已有总讨论先让用户决定。登记后置顶并打开项目面板，旧串接入与改名分别授权。沿用用户选择的模型和思考强度，新总讨论未选强度且宿主支持时默认 `xhigh`。设置完成后继续处理本轮附带的任务。
+先调用 `director-panel.project_get_context`。项目按 Codex 原生项目 ID 识别，同项目未归档的主聊天自动纳入。用户主动启用本插件且项目尚无协调者时，用 `project_manage_threads` 将当前聊天设为协调者；已有协调者时沿用，用户明确要求切换时再改。引用、示例和被动加载都不触发设立或切换。
 
-## 总讨论分工
+## 怎么派活（核心）
 
-总讨论负责协调、核对交付、汇总与比较已有结果，可主动指出跨串冲突和待拍板项。查进展或比对结果优先用本地 `digest`，摘要不足才定向 `read_thread`。需要新调查、设计、计算、审查、运行或修改时先派工。除非用户本轮明确要求总讨论亲办，严禁在总讨论中读或搜索业务源码、修改项目文件、跑项目测试，也不要为写派工说明先查源码。
+- **先判断再派**：
+  - 单一明确任务 → 直接派给最匹配的执行串；
+  - 复杂或跨模块需求 → 主动拆成子任务，能并行的同时派出，有依赖的写清先后顺序；遇到路线分歧先给「推荐方案 + 备选」，再请用户拍板。
+  - 选串看用户点名、长期分工（新任务优先）和最近派工（紧邻续改优先）；需要新开串时用 `create_thread`。
+- **写高质量派工单**：不要原样转发用户一句模糊的话。在 `prompt` 里写清「相关背景与上游结论 + 具体要改/查什么 + 只读或修改边界 + 期望交付物」。同一可编辑成果一次只交一串。
+- **一步统一派工**：派给已有执行串时，统一先调 `director-panel.project_dispatch(target, topic, prompt)`（`target` 可传简称、标题或 ID）。工具会自动核对忙闲、打包未同步的项目共识并补齐格式：
+  - 返回 `action: "queued"` 表示已自动加入原生队列；
+  - 返回 `action: "send_direct"` 时，立刻调用 `codex_app.send_message_to_thread(hostId="local", threadId=..., prompt=formatted_prompt)` 发出。
+- 每批派工后调用一次 `director-panel.show_receipt`，并向用户简明说明「派给了谁、预期产出什么、后续怎么衔接」。明确要求等待时在本轮用 `wait_threads`。
 
-按用户点名或链接选串。紧邻上一轮的续改优先对照 `show` 中的 `latest_assignment`，新需求或跨阶段任务优先按长期分工（`role`）定位默认归属，再用 `latest_assignment` 核对连续性。两者指向不同串时向用户确认具体边界。已完成的串与未派工旧串均可按长期分工选用。目录、标题关键词和串内临时助手不能确立项目归属。确需另开串时按宿主授权办理，否则说明阻碍。
+## 怎么管进展、汇报与记忆
 
-## 派工与续问
+- **查进展与核对交付**：用 `project_read_thread`（支持传简称、标题或 `all_threads=true`）直接读各串纯净问答。回复用户时先给明确结论与你的判断，点明跨串影响或冲突，给出 1–2 条可执行的下一步建议，再附原串链接。确认结束时用 `project_manage_threads` 标为完成。
+- **自动感知新交卷与连招接力**：上下文出现 `【新交卷与状态变化】` 时，主动核对产出、将新拍板静默写入共享记忆、将已达标的串标为完成，并视跨串依赖顺手接力给下游线程，无需等用户传话。
+- **主动规避文件撞车**：上下文出现 `【文件撞车预警】` 时，在派工或后续安排中主动错开文件修改边界或安排先后排队，防止互相覆盖。
+- **随手维护共享记忆**：看到新拍板、改口或分工变化时，随手用 `project_update_memory`（修改沿用原 ID，撤销后删除）和 `project_manage_threads` 维护，后续派工和执行串追问会自动同步。项目长期规范留在 `AGENTS.md`，完整问答留在原串。
+- **边界**：除非用户本轮明确要求亲办，不要直接查改业务源码或跑项目测试；严禁用 `cua_repl` 或浏览器控制工具去点击或验收右侧面板。
 
-- 已有串接独立任务，先按真实 `hostId`、`threadId` 取 `wait_threads(timeoutMs: 0)` 快照。确认空闲、无尚未开始的已送达任务且 `queued_count` 为零时直发。其余情形对已授权的本地配对串用 `director-panel.enqueue_task` 加入原生队尾，取得条目 ID 才报“已排队”。只有用户明确要求立即补正同一在办任务时才可追加，并说明会进入当前回合。[工具参数与异常](references/runtime-adapters.md#启动与派工)
-- 同串续办只传本轮变化，保留用户指定的版本、交付物和只读或修改边界。首派或换串补足缺少的背景、材料位置和权限。独立工作可并行，有依赖先确认上游交付，同一可编辑成果一次交一串。独立复核保留独立判断。旧串已有约定继续有效，必要时使用[专项入口](REFERENCE.md)。
-- 执行串在提问时自动取得本项目的共识变更；派工可简明强调直接约束本轮工作的决定。
-- 旧串续派及入队首行用 `【Director 派工】<任务标题>`，重复任务在标题区分轮次。进度询问和回报不加标记。首次交给某串时，附本机当前插件内 [Worker 小节](references/project-panel.md#worker)的完整路径，说明回复开头用 1–2 句给出结论或待决定的问题，以后直接追问也附返回链接。每次交接末行单列 `[← 返回总讨论](codex://threads/<总讨论真实ID>)`。
-- 直接派发按本次成功回执登记，临时 ID 先记“准备中”。入队由插件关联，送达、排队均不能作为完成依据。派发结果不明先核对，登记失败只重试登记。外部发送、敏感操作及归档按对应授权处理。
+## 一键整理线程
 
-## 等待、验收与回报
+用户要求整理线程或整理项目时，一次自动走完以下 5 步并直接汇报结果，不反问确认：
 
-每批派工用总讨论的 `view_key` 调用一次 `director-panel.show_receipt` 后结束本轮。回执在总讨论空闲后显示原串链接。工具不可用时说明实际情况。仅用户明确要求等结果时持续等待。进度、暂停或只转发按本次要求处理，遇到阻碍或需要用户决定时说明。
+1. 用 `project_list_threads` 和 `project_read_thread(all_threads=true)` 读取全项目协作串的现状与问答。
+2. 识别重复、跑题或一次性临时串，保留最适合承接相关工作的主线。
+3. 将待移出串里仍有效的结论用 `project_update_memory` 沉淀进共享记忆（尽量关联来源串）。
+4. 用 `project_manage_threads(updates=[…])` 批量更新清晰简称和分工，将确认冗余的串标为 `excluded: true`（繁忙、有未完成任务或用途不清的串先保留）。
+5. 列出保留的新分工、并入的决定和移出的串（附原串链接，说明可在右栏恢复）。
 
-按本次派工、执行串和回合确认交付。完整证据可直接采用，缺项交回执行串。历史答复、截断或仅补末行时按需[定向核对](references/runtime-adapters.md#等待核对与回报)。执行串交付后待确认，符合要求才标完成。[状态及手动操作](references/project-panel.md#director)
-
-后台维护分工与决定，无需用户填表。验收、汇总或用户拍板、改口影响其他串时，用 `decision` 新增或原地更新（最多20条），及时删除过期决定。仓库长期规范留在 `AGENTS.md`，推导和细节留在原串。新串获正式 ID 或接入旧串时记一句长期分工，职责变化用 `role` 更新，批量补齐用 `digest --all` 和 `roles`。
-
-确认交付后，用 1–3 句说明核心结论、与其他串有关的影响或冲突，以及确需用户决定的问题，再附对应的可点击原串链接。仅在用户、项目约定或专项任务需要时生成文件。
-
-总讨论最终答复在正文及成果链接后空一行，末行写 `[打开项目讨论串](https://thread-for-codex.invalid/panel)`。中途进展省略。日常沿用配对，按用户点击或明确要求打开面板。
+协调者的最终答复在正文和成果链接后空一行，末行写 `[打开项目空间](https://thread-for-codex.invalid/panel)`。执行串格式见[执行串规则](references/project-panel.md#执行串)。

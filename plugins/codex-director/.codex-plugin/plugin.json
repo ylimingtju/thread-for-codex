@@ -1,7 +1,7 @@
 {
   "name": "codex-director",
-  "version": "1.4.0",
-  "description": "受 Claude Projects 启发，Thread for Codex 让你在项目总讨论里分派任务，点开对应讨论串就能继续追问。 Inspired by Claude Projects, Thread for Codex lets you delegate tasks from one project chat and follow up in each thread.",
+  "version": "2.0.0",
+  "description": "受 Claude Projects 启发，Thread for Codex 在 Codex 项目指挥台中协调线程、分派任务并同步共享决定。 Inspired by Claude Projects, Thread for Codex coordinates Codex project chats, delegates tasks, and syncs shared decisions.",
   "author": {
     "name": "Thread for Codex contributors"
   },
@@ -18,8 +18,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Thread for Codex",
-    "shortDescription": "项目讨论串侧栏 · Project threads",
-    "longDescription": "受 Claude Projects 启发，Thread for Codex 让你在项目总讨论里分派任务，点开对应讨论串就能继续追问。 Inspired by Claude Projects, Thread for Codex lets you delegate tasks from one project chat and follow up in each thread.",
+    "shortDescription": "项目指挥台 · Project workspace",
+    "longDescription": "受 Claude Projects 启发，Thread for Codex 在 Codex 项目指挥台中协调线程、分派任务并同步共享决定。 Inspired by Claude Projects, Thread for Codex coordinates Codex project chats, delegates tasks, and syncs shared decisions.",
     "developerName": "Thread for Codex contributors",
     "category": "Productivity",
     "capabilities": [
@@ -28,9 +28,9 @@
       "Write"
     ],
     "defaultPrompt": [
-      "将此线程作为该项目的总讨论。",
-      "使用 $codex-director:codex-director 继续跟进本项目的讨论串，告诉我有哪些问题等我回复。",
-      "Use this chat as the main discussion for this project."
+      "把当前聊天设为本项目的协调者。",
+      "使用 $codex-director:codex-director 查看哪些项目线程等我回复。",
+      "Set this chat as the project coordinator."
     ],
     "composerIcon": "./assets/app-icon.png",
     "logo": "./assets/app-icon.png"

@@ -1,21 +1,23 @@
 # 隐私说明 / Privacy
 
-Thread for Codex 在本机保存已登记聊天的标识、标题、进展摘要、配对码、状态，以及旧串首次接到项目任务的时间。右侧面板会读取这些聊天的本地状态、模型名称和 Token 计数。点击标题时，系统使用本地 Codex 链接打开对应聊天。这些面板数据在本机处理。
+## 简体中文
 
-项目中的执行串分工、已确认决定和关联来源保存在本机。执行串接到提问时，相关分工和决定的摘要会作为上下文提供给同一项目内的 Codex 执行串。
+Thread for Codex 的面板和 Hook 在本机处理下列 Codex 记录。
 
-派工和聊天仍由 Codex 执行。用户选择的 GitHub、ChatGPT 或其他外部服务各自处理发给它们的数据。工作流也可能在工作区写入计划、审阅记录或临时文件，是否同步或分享这些文件由用户及其工具决定。
+- 读取 `.codex-global-state.json` 和 `state_5.sqlite`，识别原生项目归属、聊天标识、标题和归档状态。查询任务时，从 `thread_history_1.sqlite` 读取相应回合的用户请求、最终答复和状态。从本地记录读取模型和 Token 计数，用于用量汇总。
+- 文件撞车提醒和交卷摘要仅从本机 `thread_history_1.sqlite` 的 `fileChange` 记录提取文件路径。插件不打开工作区源码，不使用文件改动内容，也不自行把文件记录上传到外部服务。相关路径可能作为当前 Codex 聊天的提示上下文出现。
+- 在 `~/.codex/codex-director/panel.sqlite3` 保存项目、聊天的派工时间和状态、配对码、分工、共享决定及来源、各执行串的同步位置、协调者已读的交卷回合和线程移出状态。设置了 `CODEX_HOME` 时使用对应目录。「整理线程」在此记录当前协调者的一次性点击确认，30 秒内有效。
+- 「整理线程」无法通过面板直接发送时，才尝试把固定整理指令写入系统剪贴板。插件不读取剪贴板原有内容。
+
+共享记忆的摘要或变更只提供给同一项目中参与协作的 Codex 聊天。派工、回复和带入上下文仍由 Codex 正常处理。通过插件之外的工具发送给 GitHub、ChatGPT 或其他服务的数据，适用相应服务的政策。用户及其工具决定是否同步或分享工作区生成的文件。
 
 ## English
 
-This local edition includes a Python stdio MCP server for the conversation panel. The panel records the registered local chat identifiers, titles, task summaries, pairing keys and status in a SQLite database under the user's Codex directory. It reads local Codex records to identify the registered chats and observe their activity and archive status. A click on a registered thread asks the operating system to open its local Codex link. The panel does not send these data to a remote service.
+The Thread for Codex panel and hooks process the following Codex records locally.
 
-For token usage, the panel stores the first project assignment time for reused chats and reads model names and token counters from registered chats' local session logs. It combines counts on this machine.
+- The plugin reads `.codex-global-state.json` and `state_5.sqlite` to identify native project membership, chat IDs, titles, and archive status. It reads user requests, final replies, and turn status from `thread_history_1.sqlite` when checking project work. It also reads local model and token counters to show usage.
+- For file overlap warnings and delivery summaries, the plugin extracts file paths from local `fileChange` records in `thread_history_1.sqlite`. It does not open workspace source files, use the contents of file changes, or upload file records to an external service. Relevant paths can appear in the current Codex chat's context.
+- The plugin stores projects, assignment start times, chat status, pairing keys, worker responsibilities, shared decisions with sources, per-worker sync positions, the coordinator's last-read delivery turns, and collaboration exclusions in `~/.codex/codex-director/panel.sqlite3`. When set, `CODEX_HOME` determines the base directory. **Organize threads** records a one-time confirmation for the current coordinator that expires after 30 seconds.
+- If the panel cannot send the **Organize threads** request directly, it tries to write the fixed instruction to the system clipboard. It does not read existing clipboard contents.
 
-Worker responsibilities, confirmed decisions, and their source references are stored locally. On a worker prompt, the plugin provides a summary of relevant responsibilities and decisions as context to the Codex worker chat in the same project.
-
-When these workflows are followed, Codex or configured tools may create local workspace artifacts such as plans, optional scratch/handoff prompt files, review notes, browser oracle results, logs, or scratch files. These artifacts remain on the user's machine unless the user or their tools choose to sync, publish, commit, upload, or share them.
-
-Some workflows may ask Codex to use tools or services already available in the user's environment, such as local repository tools, browser automation, GitHub, ChatGPT, or other configured connectors. Those tools are optional adapters; their own privacy policies and the user's account settings govern any data they handle.
-
-The workflows instruct agents to avoid printing secrets or private data in chat, to prefer local artifacts for sensitive evidence, and to redact or summarize sensitive payloads before external oracle or browser use.
+Shared memory summaries and updates go to participating Codex chats within the same project. Codex handles assignments, replies, and the supplied context as part of normal chat processing. Data sent to GitHub, ChatGPT, or other external services through separate tools is subject to those services' policies. Users and their tools control whether workspace files are shared or synced.

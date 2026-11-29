@@ -1,9 +1,9 @@
 """Inline dispatch receipts reconstructed from the native chats' durable turn history."""
-import sqlite3
 from xml.sax.saxutils import escape
 
 import native_queue
 import panel_state as state
+import project_store
 
 
 def reply_status(history, owner, worker, tool, prompt, sent_ms):
@@ -38,45 +38,41 @@ def turn_status(inbound):
 
 def receipt(actor, key, turn_id=None):
     if not actor and not key:
-        raise ValueError("请在已登记的总讨论中打开回执。")
-    with state.readonly(state.panel_db()) as registry:
-        column = "id" if actor else "view_key"
-        owner = registry.execute("SELECT * FROM directors WHERE " + column + "=?", (actor or key,)).fetchone()
-        if not owner or (key and key != owner["view_key"]):
-            raise ValueError("当前聊天与派工回执不匹配。")
-        workers = registry.execute("SELECT * FROM workers WHERE director=?", (owner["id"],)).fetchall()
-    by_thread = {r["thread_id"]: r for r in workers if r["thread_id"]}
-    by_pending = {r["pending_id"]: r for r in workers if r["pending_id"]}
+        raise ValueError("请在协调者对话中打开派工回执。")
+    context = project_store.get_context(actor, key)
+    owner = context.get("coordinator_id")
+    if not owner or (actor and actor != owner) or (not actor and key != context["view_key"]):
+        raise ValueError("当前聊天与派工回执不匹配。")
+    workers = [row for row in context["threads"] if row["thread_id"] != owner]
+    excluded = {row["thread_id"] for row in workers if row["excluded"] and row["thread_id"]}
+    by_thread = {row["thread_id"]: row for row in workers if row["thread_id"] and not row["excluded"]}
+    by_pending = {row["pending_id"]: row for row in workers if row.get("pending_id") and not row["excluded"]}
     rows = []
     with state.readonly(state.home() / "thread_history_1.sqlite") as history:
         history.execute("BEGIN")
-        latest = state.latest_turn(history, owner["id"])
+        latest = state.latest_turn(history, owner)
         if not latest:
             raise ValueError("尚未读取到总讨论本轮记录。")
         turn_id = state.uuid_text(turn_id or latest["turn_id"])
         busy = latest["status"] not in ("completed", "interrupted", "failed")
         queue_ids = set()
-        for tool in ("create_thread", "send_message_to_thread", "enqueue_task"):
-            for args, result, sent_ms in state.dispatch_receipts(history, owner["id"], tool, turn_id):
+        for tool in ("create_thread", "send_message_to_thread", "enqueue_task", "project_dispatch"):
+            for args, result, sent_ms in state.dispatch_receipts(history, owner, tool, turn_id):
                 prompt = args["prompt"]
                 if tool == "send_message_to_thread" and not prompt.startswith(state.DISPATCH_PREFIX):
                     continue
                 target, pending = result.get("threadId"), result.get("clientThreadId")
+                if target in excluded:
+                    continue
                 worker = by_thread.get(target) or by_pending.get(pending)
                 if worker is None:
-                    # Registration may follow the native receipt. Try again on the next refresh.
-                    rows.append({"title": args.get("title") or "执行串", "status": "preparing"})
+                    if tool == "create_thread" and busy:
+                        # The native chat can appear in the registry after its receipt.
+                        rows.append({"title": args.get("title") or "执行串", "status": "preparing"})
                     continue
                 target = worker["thread_id"]
-                if not target and pending:
-                    target = state.pending_binding(pending_id=pending)
-                    if target:
-                        try:
-                            state.track(owner["id"], title=worker["title"], thread_id=target, pending_id=pending)
-                        except (ValueError, sqlite3.Error):
-                            target = None  # The binding can become visible before its native thread.
                 status = "preparing" if not target else "running"
-                if target and tool == "enqueue_task":
+                if target and tool in ("enqueue_task", "project_dispatch"):
                     queue_id = result["queuedSubmissionId"]
                     if queue_id in queue_ids:
                         continue
@@ -87,15 +83,21 @@ def receipt(actor, key, turn_id=None):
                     else:
                         status = "queued" if native_queue.pending(target, queue_id) else "unconfirmed"
                 elif target and not busy:
-                    status = reply_status(history, owner["id"], target, tool, prompt, sent_ms)
-                row = {"thread_id": target, "title": worker["title"], "status": status, "sent_ms": sent_ms}
-                if tool == "enqueue_task":
+                    status = reply_status(history, owner, target, tool, prompt, sent_ms)
+                row = {
+                    "thread_id": target,
+                    "title": worker["display_name"],
+                    "role_note": worker.get("role_note", ""),
+                    "status": status,
+                    "sent_ms": sent_ms,
+                }
+                if tool in ("enqueue_task", "project_dispatch"):
                     row["task_title"] = prompt.partition("\n")[0][len(state.DISPATCH_PREFIX):].strip()
+                else:
+                    row["task_title"] = state.task_excerpt(prompt)
                 rows.append(row)
-    native = state.native_threads([r["thread_id"] for r in rows if r.get("thread_id")])
-    for row in rows:
-        row["title"] = state.display_title(native.get(row.get("thread_id")), row["title"])
     rows.sort(key=lambda row: row.get("sent_ms", 0))
-    return {"paired": True, "role": "director", "director_id": owner["id"], "view_key": owner["view_key"],
+    return {"paired": True, "role": "director", "director_id": owner, "view_key": context["view_key"],
+            "coordinator_id": owner, "project_id": context["project_id"],
             "receipt_turn": turn_id, "threads": rows, "busy": busy,
             "finished": bool(rows) and all(r["status"] in ("review", "blocked") for r in rows)}
