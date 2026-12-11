@@ -27,7 +27,7 @@ def invoke(name, actor=None, host='local', **args):
 def check_tools():
     model = {'project_get_context', 'project_list_threads', 'project_read_thread',
              'project_dispatch', 'project_manage_threads', 'project_update_memory', 'enqueue_task', 'show_receipt'}
-    app = {'show_entry', 'show_panel', 'open_panel_link', 'snapshot', 'open_thread', 'request_organize',
+    app = {'show_entry', 'show_panel', 'show_workspace', 'open_panel_link', 'snapshot', 'open_thread', 'request_organize',
            'copy_organize_prompt', 'set_thread_status', 'panel_manage_thread', 'panel_update_memory'}
     assert set(server.TOOLS) == model | app
     for tool in server.TOOLS.values():
@@ -49,6 +49,10 @@ def check_tools():
     import re
     assert not re.findall(r'font-size\s*:\s*\d+(?:\.\d+)?px', style_text)
     assert server.TOOLS['show_panel']['_meta']['openai/ui']['entrypoints'] == [{'type': 'thread'}]
+    workspace = server.TOOLS['show_workspace']
+    assert workspace['_meta']['openai/ui']['entrypoints'] == [{'type': 'global'}]
+    assert workspace['_meta']['ui']['resourceUri'] == server.WORKSPACE
+    assert workspace['inputSchema']['properties'] == {}
     link = server.panel_state.PANEL_LINK
     meta = server.TOOLS['open_panel_link']['_meta']
     assert meta['ui'] == {'resourceUri': server.PANEL, 'visibility': ['app']}
@@ -82,7 +86,7 @@ def check_permissions(directory):
     paired = invoke('snapshot', view_key=key)['structuredContent']
     assert paired['project_id'] == context['project_id'] and paired['can_edit'] is False
     assert invoke('open_panel_link', worker, url=server.panel_state.PANEL_LINK)['structuredContent']['coordinator_id'] == director
-    assert invoke('open_panel_link', url=server.panel_state.PANEL_LINK)['isError']
+    assert not invoke('open_panel_link', url=server.panel_state.PANEL_LINK)['structuredContent']['paired']
     assert invoke('snapshot', worker)['structuredContent']['can_edit'] is True
     without_host = invoke('snapshot', worker, host=HOST_OMITTED)['structuredContent']
     assert without_host['project_id'] == context['project_id'] and without_host['can_edit'] is True
@@ -169,7 +173,47 @@ def check_permissions(directory):
     assert invoke('open_thread', worker, thread_id=director)['isError']
 
 
+def check_workspace(directory):
+    first, second, extension, restored_host = [str(uuid4()) for _ in range(4)]
+    fixture(directory, [(first, '演示项目甲', 'project-a'), (second, '演示项目乙', 'project-b')])
+    for director in (first, second):
+        assert invoke('project_manage_threads', director, set_coordinator=True)['structuredContent']['coordinator_id'] == director
+    panel = invoke('show_panel', first, host=HOST_OMITTED)['structuredContent']
+    assert panel['can_edit'] and panel['actor'] == first
+    assert not invoke('open_panel_link', extension, url=server.panel_state.PANEL_LINK)['structuredContent']['paired']
+    for host in (extension, first, None):
+        assert not invoke('show_workspace', host)['structuredContent']['paired']
+    assert not invoke('snapshot', extension)['structuredContent']['paired']
+    manual = invoke('snapshot', extension, view_key=panel['view_key'])['structuredContent']
+    assert manual['project_id'] == 'project-a' and not manual['can_edit']
+    assert invoke('snapshot', second, view_key=panel['view_key'])['isError']
+
+    token_a = server.project_store.panel_link_token('project-a')
+    token_b = server.project_store.panel_link_token('project-b')
+    assert token_a != token_b and token_a != panel['view_key']
+    for host in (extension, restored_host, first, None):
+        data = invoke('snapshot', host, panel_link=token_a)['structuredContent']
+        assert data['project_id'] == 'project-a' and not data['can_edit']
+        assert data['actor'] is None and 'view_key' not in data
+    assert invoke('snapshot', restored_host, panel_link=token_b)['structuredContent']['project_id'] == 'project-b'
+    assert invoke('snapshot', second, panel_link=token_a)['isError']
+    assert invoke('snapshot', extension, host='ssh-test', panel_link=token_a)['isError']
+    assert invoke('snapshot', extension, panel_link='_' * 32)['isError']
+    assert invoke('snapshot', extension, panel_link=token_a, view_key=panel['view_key'])['isError']
+    assert invoke('snapshot', extension, panel_link=token_a, receipt_turn=first)['isError']
+    assert invoke('panel_manage_thread', extension, thread_id=first, alias='越权')['isError']
+    with patch.object(server.sys, 'platform', 'win32'), patch.object(server.os, 'startfile', create=True) as launch:
+        assert invoke('open_thread', extension, panel_link=token_a, thread_id=first)['structuredContent']['opened']
+        assert invoke('open_thread', extension, panel_link=token_a, thread_id=second)['isError']
+        launch.assert_called_once_with('codex://threads/' + first)
+    with closing(sqlite3.connect(Path(directory) / 'state_5.sqlite')) as db, db:
+        db.execute("UPDATE threads SET archived=1 WHERE id=?", (second,))
+    assert not invoke('snapshot', second, panel_link=token_a)['structuredContent']['paired']
+
+
 if __name__ == '__main__':
     check_tools()
     with TemporaryDirectory() as directory, patch.dict(os.environ, CODEX_HOME=directory):
         check_permissions(directory)
+    with TemporaryDirectory() as directory, patch.dict(os.environ, CODEX_HOME=directory):
+        check_workspace(directory)

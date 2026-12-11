@@ -3,13 +3,15 @@ import json
 import re
 import sqlite3
 import sys
+from urllib.parse import quote
 
 from panel_onboarding import explicit_reference
-from panel_state import PANEL_LINK, uuid_text
+from panel_state import WORKSPACE_LINK, uuid_text
 from project_store import (
     consume_organize_request,
     coordinator_delta_brief,
     coordinator_roster_hint,
+    panel_link_token,
     resolve_hook_context,
     sync_context_for_worker,
     worker_collision_hint,
@@ -74,7 +76,8 @@ def hook_result(event):
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': start_hint}} if start_hint else None
     coordinator = uuid_text(project['coordinator_id'])
     if coordinator == actor:
-        url, label = PANEL_LINK, '打开项目空间'
+        path = '/project/' + panel_link_token(project['project_id'])
+        url, label = WORKSPACE_LINK + '?path=' + quote(path, safe=''), '打开项目空间'
     else:
         url, label = f"codex://threads/{coordinator}", '← 返回协调者'
     footer = f"[{label}]({url})"

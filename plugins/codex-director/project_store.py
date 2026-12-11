@@ -28,6 +28,9 @@ SCHEMA = (
         project_id TEXT PRIMARY KEY, name TEXT NOT NULL, coordinator_id TEXT,
         view_key TEXT UNIQUE NOT NULL, brief TEXT NOT NULL DEFAULT '',
         rev INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS project_panel_links(
+        project_id TEXT PRIMARY KEY REFERENCES projects(project_id) ON DELETE CASCADE,
+        token TEXT UNIQUE NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS project_threads(
         project_id TEXT NOT NULL REFERENCES projects(project_id), thread_id TEXT UNIQUE,
         pending_id TEXT, alias TEXT NOT NULL DEFAULT '', role_note TEXT NOT NULL DEFAULT '',
@@ -251,7 +254,7 @@ def write_store():
 def _read_store():
     if state.panel_db().is_file():
         with state.readonly(state.panel_db()) as db:
-            if "projects" in _tables(db):
+            if {"projects", "project_panel_links"} <= _tables(db):
                 db.execute("BEGIN")
                 yield db
                 return
@@ -332,6 +335,18 @@ def _project_for_key(db, key):
         if row:
             return row
     return None
+
+
+def panel_link_token(project_id):
+    """Issue a stable, local read-only link for a project already verified by the hook."""
+    with _read_store() as db:
+        row = db.execute("SELECT token FROM project_panel_links WHERE project_id=?", (project_id,)).fetchone()
+        if row:
+            return row["token"]
+    with write_store() as db:
+        db.execute("INSERT INTO project_panel_links VALUES(?,?) ON CONFLICT(project_id) DO NOTHING",
+                   (project_id, secrets.token_urlsafe(24)))
+        return db.execute("SELECT token FROM project_panel_links WHERE project_id=?", (project_id,)).fetchone()["token"]
 
 
 def _active_coordinator(project, rows, native):
@@ -526,15 +541,26 @@ def _decisions(db, project_id):
                          ORDER BY position,created,id""", (project_id,)).fetchall()
 
 
-def _context(actor=None, view_key=None, *, include_usage=False):
+def _context(actor=None, view_key=None, *, include_usage=False, panel_link=None):
+    if panel_link and view_key:
+        raise ValueError("请使用项目链接或只读配对码连接。")
     if actor is not None:
         resolved = resolve_project_for_thread(actor)
         if not resolved:
             return {"paired": False, "current_role": "unassigned", "can_edit": False, "threads": []}
-    elif not view_key:
+    elif not view_key and not panel_link:
         return {"paired": False, "current_role": "unassigned", "can_edit": False, "threads": []}
     with _read_store() as db:
-        project = _actor_project(db, actor) if actor else _project_for_key(db, view_key)
+        if panel_link:
+            project = db.execute("""SELECT p.* FROM project_panel_links l JOIN projects p USING(project_id)
+                                    WHERE l.token=?""", (panel_link,)).fetchone()
+            if not project:
+                raise ValueError("项目链接不可用。请从项目聊天重新打开。")
+            if actor and _actor_project(db, actor)["project_id"] != project["project_id"]:
+                raise ValueError("项目链接与当前聊天不匹配。")
+            actor = None  # A link grants only read access, even when opened from a native chat.
+        else:
+            project = _actor_project(db, actor) if actor else _project_for_key(db, view_key)
         if not project:
             raise ValueError("未找到对应的项目空间。")
         project_id = project["project_id"]
@@ -565,6 +591,8 @@ def _context(actor=None, view_key=None, *, include_usage=False):
         "collisions": collisions, "audit": audit,
         "role": "director" if role == "coordinator" else role, "director_id": owner, "director_title": titles.get(owner),
     }
+    if panel_link:
+        result.pop("view_key")
     if include_usage:
         sources = [(native[row["thread_id"]].get("rollout_path"), starts.get(row["thread_id"]) or None)
                    for row in rows if row["thread_id"] in native and not row["excluded"]
@@ -577,8 +605,8 @@ def get_context(actor=None, view_key=None):
     return _context(actor, view_key)
 
 
-def snapshot(actor=None, view_key=None, *, include_usage=False):
-    result = _context(actor, view_key, include_usage=include_usage)
+def snapshot(actor=None, view_key=None, *, include_usage=False, panel_link=None):
+    result = _context(actor, view_key, include_usage=include_usage, panel_link=panel_link)
     result["workers"] = result["threads"]
     return result
 

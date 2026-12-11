@@ -46,4 +46,4 @@ metadata:
 4. 用 `project_manage_threads(updates=[…])` 批量更新清晰简称和分工，将确认冗余的串标为 `excluded: true`（繁忙、有未完成任务或用途不清的串先保留）。
 5. 列出保留的新分工、并入的决定和移出的串（附原串链接，说明可在右栏恢复）。
 
-协调者的最终答复在正文和成果链接后空一行，末行写 `[打开项目空间](https://thread-for-codex.invalid/panel)`。执行串格式见[执行串规则](references/project-panel.md#执行串)。
+协调者的最终答复在正文和成果链接后空一行，末行原样附上本轮 Hook 提供的「打开项目空间」链接。执行串格式见[执行串规则](references/project-panel.md#执行串)。

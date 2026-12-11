@@ -19,6 +19,7 @@ from panel_usage import usage_for_threads
 
 # A desktop link only. No web service or chat ID is needed to open the current panel.
 PANEL_LINK = "https://thread-for-codex.invalid/panel"
+WORKSPACE_LINK = "codex://plugins/codex-director@director-local/app/show_workspace"
 DISPATCH_PREFIX = "【Director 派工】"
 MAX_ROLE_LEN = 160
 MAX_DECISION_LEN = 240
@@ -112,9 +113,13 @@ def label(value, limit=2500):
     return value.strip()
 
 
-def local_thread(thread, *, worker=False):
+def thread_record(thread):
     with readonly(home() / "state_5.sqlite") as db:
-        row = db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
+        return db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
+
+
+def local_thread(thread, *, worker=False):
+    row = thread_record(thread)
     if not row or not (row["thread_source"] in ("agent_created_thread", "user", "chatgpt_handoff")
                        or (row["thread_source"] is None and row["source"] == "vscode")):
         raise ValueError("本机尚未找到对应的独立 Codex 聊天。")

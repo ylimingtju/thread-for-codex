@@ -176,7 +176,8 @@ button.row-content:hover{background:var(--soft)}
 #state-notice{margin:4px 2px;color:var(--sub);font-size:var(--fs-meta)}
 #state-notice:empty{display:none}
 #status:empty{display:none}#status,#tip{margin:5px 9px}
-#pair,#fallback{padding:11px;max-width:540px}label{font-weight:560}
+#connect,#fallback{padding:11px;max-width:540px}label{font-weight:560}
+#connect p{margin:4px 0 8px}#connect summary{cursor:pointer}#pair{margin-top:8px}
 .controls{display:flex;gap:8px;align-items:center;margin-top:5px}.controls input,#url{min-width:0;width:100%;border-radius:5px;border:1px solid var(--line);background:transparent;padding:5px 7px}
 #pair button{border-radius:5px;background:var(--soft);padding:6px 10px;white-space:nowrap}
 #fallback{border-top:1px solid var(--line);font-size:var(--fs-meta);color:var(--sub)}#url{font-family:ui-monospace,monospace;font-size:var(--fs-meta)}
@@ -230,7 +231,13 @@ button.row-content:hover{background:var(--soft)}
 <p id="empty" hidden>还没有协作线程。</p>
 </section>
 <p id="tip" hidden>可在右侧标签菜单选择「项目指挥台」。<button id="pair-toggle" type="button" class="pair-toggle">显示配对码</button> <code id="pair-key" hidden></code></p>
-<form id="pair" hidden><label for="key">连接当前聊天的项目面板</label><div class="controls"><input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="只读配对码"><button>连接</button></div><p class="pair-hint">使用当前聊天中的只读配对码。</p></form>
+<section id="connect" hidden aria-label="连接项目">
+<strong>打开项目指挥台</strong>
+<p>在 Codex 打开目标项目的聊天，再从该聊天的侧栏打开「项目指挥台」。也可以点协调者最新回复末尾的「打开项目空间」。</p>
+<details id="pair-options"><summary>使用只读配对码</summary>
+<form id="pair"><label for="key">项目只读配对码</label><div class="controls"><input id="key" type="password" required autocomplete="off" spellcheck="false"><button>连接</button></div></form>
+</details>
+</section>
 <p role="status" id="status">正在连接…</p>
 </main>
 <script>
@@ -238,7 +245,8 @@ button.row-content:hover{background:var(--soft)}
 const $ = id => document.getElementById(id);
 const view = '__DIRECTOR_VIEW__';
 const receiptView = view === 'receipt';
-const inlineEntry = view !== 'panel';
+const workspaceView = view === 'workspace';
+const inlineEntry = view === 'entry' || receiptView;
 const embedded = window.parent !== window;
 const groups = [['waiting','等你回复'],['running','进行中'],['review','已回复'],['completed','已完成']];
 const groupFor = {blocked:'waiting',preparing:'running',pending:'running',queued:'running',unconfirmed:'running'};
@@ -250,6 +258,7 @@ const expanded=new Map();
 let boardSignature=null, memorySignature=null, usageSignature=null, alertsSignature=null;
 let refreshTimer, refreshing=false, writing=false, onScreen=true, currentHost, panelHelp=false;
 let editingMemory=false, editingThreadId=null;
+let workspacePath, pairingKey, allowPanelSeed=true;
 const pending=new Map();
 const shown=()=>onScreen && !document.hidden;
 const full=()=>!inlineEntry || mode==='fullscreen';
@@ -286,6 +295,14 @@ async function tool(name,args={}){
   if(!r?.structuredContent)throw new Error('无法读取面板。');
   return r.structuredContent;
 }
+function accessArgs(){
+  if(pairingKey)return {view_key:pairingKey};
+  if(workspaceView){
+    const match=/^\/project\/([A-Za-z0-9_-]{32})$/.exec(workspacePath);
+    return match?{panel_link:match[1]}:{};
+  }
+  return data?.view_key?{view_key:data.view_key}:{};
+}
 function clearView(){
   ++epoch;data=null;boardSignature=memorySignature=usageSignature=alertsSignature=null;expanded.clear();panelHelp=false;
   editingMemory=false;editingThreadId=null;
@@ -296,14 +313,20 @@ function clearView(){
   $('alerts').hidden=true;$('audit-note').textContent='';$('audit-note').hidden=true;
   $('receipt').replaceChildren();$('receipt').hidden=true;
   notice('');$('pair-key').hidden=true;$('pair-key').textContent='';
-  $('fallback').hidden=$('entry').hidden=$('full').hidden=$('tip').hidden=true;$('pair').hidden=false;
+  $('fallback').hidden=$('entry').hidden=$('full').hidden=$('tip').hidden=true;
+  $('connect').hidden=receiptView;$('pair-options').open=false;
   $('url').value='';$('failed-title').textContent='';$('key').value='';message('');
 }
 function hostContext(c){
   if(!c)return;
   const hostId=c.threadId || c.conversationId;
-  if(hostId && currentHost && hostId!==currentHost){clearView();if(bridgeReady)refresh()}
+  const changedHost=hostId && currentHost && hostId!==currentHost;
   if(hostId)currentHost=hostId;
+  const path=workspaceView && Object.hasOwn(c,'openai/deepLink')?c['openai/deepLink']?.url:workspacePath;
+  if(changedHost || path!==workspacePath){
+    if(changedHost)allowPanelSeed=false;
+    workspacePath=path;pairingKey=undefined;clearView();if(bridgeReady)refresh();
+  }
   if(c.theme==='dark'||c.theme==='light')document.documentElement.dataset.theme=c.theme;
   if(c.displayMode && c.displayMode!==mode){mode=c.displayMode;boardSignature=null;render();schedule()}
 }
@@ -317,7 +340,7 @@ async function openChat(id,title){
   const current=epoch;
   $('fallback').hidden=true;message('');
   try{
-    const result=await tool('open_thread',{thread_id:id,view_key:data.view_key});
+    const result=await tool('open_thread',{thread_id:id,...accessArgs()});
     if(current!==epoch)return;
     if(!result.opened)fallback(id,result.title,result.url);
   }catch(err){
@@ -709,7 +732,7 @@ function render(){
     if(!data.threads.length)items.append(el('p','','正在读取本轮派工…'));
     $('receipt').replaceChildren(items);return;
   }
-  $('entry').hidden=full();$('full').hidden=!full();$('pair').hidden=true;$('tip').hidden=!panelHelp||full();
+  $('entry').hidden=full();$('full').hidden=!full();$('connect').hidden=true;$('tip').hidden=!panelHelp||full();
   $('title').textContent=data.project_name || data.name || '项目指挥台';
   if(!$('fallback').hidden && $('fallback').dataset.thread){
     const id=$('fallback').dataset.thread;
@@ -731,14 +754,19 @@ function consume(d){
       if(prior && ['review','blocked'].includes(prior.status))row.status=prior.status;
     }
   }
-  data=d;message('');render();schedule();
+  data=workspaceView?{...d,can_edit:false}:d;message('');render();schedule();
 }
 async function refresh(){
   if(!bridgeReady || refreshing || writing || !shown() || (receiptView && (!data?.receipt_turn || data.finished)))return;
   refreshing=true;const current=epoch;
   let snapshot,error;
   try{
-    const args=data?.view_key?{view_key:data.view_key}:{};
+    const args=accessArgs();
+    if(workspaceView && !Object.keys(args).length){
+      clearView();
+      if(workspacePath && workspacePath!=='/')message('项目链接不可用。请从项目聊天重新打开。');
+      return;
+    }
     if(receiptView)args.receipt_turn=data.receipt_turn;
     snapshot=await tool('snapshot',args);
   }catch(e){error=e}finally{refreshing=false}
@@ -763,7 +791,8 @@ window.addEventListener('message',e=>{
     if(r.error)call.reject(new Error(r.error.message || '宿主调用失败。'));else call.resolve(r.result);
   }else if(r.method==='ui/notifications/tool-result'){
     const seed=r.params?.structuredContent;
-    if(seed && 'paired' in seed && (!data || (seed.paired && seed.view_key!==data.view_key))){
+    if(!workspaceView && (receiptView || allowPanelSeed) && seed && 'paired' in seed
+       && (!data || (seed.paired && seed.view_key!==data.view_key))){
       ++epoch;consume(seed);if(seed.paired)refresh();
     }
   }else if(r.method==='ui/notifications/host-context-changed'){
@@ -862,7 +891,7 @@ $('pair').onsubmit=async(e)=>{
   try{
     const d=await tool('snapshot',{view_key:entered});if(current!==epoch)return;
     if(!d.paired)throw new Error('配对码与当前聊天不匹配。');
-    $('key').value='';consume(d);
+    pairingKey=entered;$('key').value='';consume(d);
   }catch(e){if(current===epoch)message(e.message)}
 };
 document.addEventListener('visibilitychange',visibility);
@@ -880,7 +909,7 @@ if(embedded){
     appInfo:{name:'director-panel',version:'__DIRECTOR_VERSION__'}}).then(r=>{
       hostContext(r?.hostContext);post({method:'ui/notifications/initialized',params:{}});bridgeReady=true;
       visibility();
-    }).catch(()=>{message('请在 Codex 当前聊天中重新打开项目指挥台。')});
-}else message('请从 Codex 项目聊天打开此面板。');
+    }).catch(()=>{clearView();message('请在 Codex 当前聊天中重新打开项目指挥台。')});
+}else {clearView();message('请从 Codex 项目聊天打开此面板。')}
 </script>
 </body></html>
