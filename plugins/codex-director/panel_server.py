@@ -18,13 +18,15 @@ VERSION = json.loads((ROOT / '.codex-plugin/plugin.json').read_text(encoding='ut
 MIME = 'text/html;profile=mcp-app'
 ENTRY = 'ui://director-panel/entry.html'
 PANEL = 'ui://director-panel/threads.html'
+WORKSPACE = 'ui://director-panel/workspace.html'
 RECEIPT = 'ui://director-panel/receipt.html'
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
-RESOURCES = {ENTRY: '项目空间入口', PANEL: '项目指挥台', RECEIPT: '派工回执'}
+RESOURCES = {ENTRY: '项目空间入口', PANEL: '项目指挥台', WORKSPACE: '项目空间', RECEIPT: '派工回执'}
 ORGANIZE_PROMPT = '请整理当前项目的线程分工和共享记忆。'
 
 
 VIEW_KEY = {'type': 'string', 'maxLength': 256, 'description': '当前项目的只读配对码'}
+PANEL_LINK_TOKEN = {'type': 'string', 'pattern': r'^[A-Za-z0-9_-]{32}$'}
 UUID_FIELD = {'type': 'string', 'format': 'uuid'}
 BOOLEAN = {'type': 'boolean'}
 STATUS = {'type': 'string', 'enum': ['completed', 'review']}
@@ -67,9 +69,11 @@ def descriptor(name, title, description, fields, *, required=(), model=False, re
     if resource:
         meta['ui']['resourceUri'] = resource
         meta['openai/outputTemplate'] = resource
-        meta['openai/ui'] = {'preferredModelDisplayMode': 'fullscreen' if resource == PANEL else 'inline'}
+        meta['openai/ui'] = {'preferredModelDisplayMode': 'fullscreen' if resource in (PANEL, WORKSPACE) else 'inline'}
     if name == 'show_panel':
         meta['openai/ui']['entrypoints'] = [{'type': 'thread'}]
+    elif name == 'show_workspace':
+        meta['openai/ui']['entrypoints'] = [{'type': 'global'}]
     elif name == 'open_panel_link':
         meta['openai/ui']['entrypoints'] = [{'type': 'deepLink', 'patterns': [panel_state.PANEL_LINK]}]
     return {
@@ -108,12 +112,14 @@ TOOLS = {tool['name']: tool for tool in (
                {'view_key': VIEW_KEY}, model=True, resource=RECEIPT),
     descriptor('show_entry', '项目空间入口', '打开当前聊天的项目空间入口。', {'view_key': VIEW_KEY}, resource=ENTRY),
     descriptor('show_panel', '项目指挥台', '打开当前聊天的项目空间右栏。', {'view_key': VIEW_KEY}, resource=PANEL),
+    descriptor('show_workspace', '项目空间', '打开项目链接指向的本机只读项目空间。', {}, resource=WORKSPACE),
     descriptor('open_panel_link', '项目指挥台', '从当前项目对话的链接打开右栏。',
                {'url': {'type': 'string', 'enum': [panel_state.PANEL_LINK]}}, required=('url',), resource=PANEL),
     descriptor('snapshot', '读取项目空间', '刷新当前项目的统一右栏。',
-               {'view_key': VIEW_KEY, 'receipt_turn': UUID_FIELD}),
+               {'view_key': VIEW_KEY, 'panel_link': PANEL_LINK_TOKEN, 'receipt_turn': UUID_FIELD}),
     descriptor('open_thread', '打开原生聊天', '按用户点击打开本项目的本地聊天。',
-               {'view_key': VIEW_KEY, 'thread_id': UUID_FIELD}, required=('thread_id',), writes=True),
+               {'view_key': VIEW_KEY, 'panel_link': PANEL_LINK_TOKEN, 'thread_id': UUID_FIELD},
+               required=('thread_id',), writes=True),
     descriptor('request_organize', '确认整理请求', '按用户点击记录一次性整理确认。', {}, writes=True),
     descriptor('copy_organize_prompt', '复制整理指令', '按用户点击将整理项目线程的指令复制到本机剪贴板。',
                {'view_key': VIEW_KEY}, writes=True),
@@ -137,15 +143,16 @@ class ProtocolError(Exception):
 def resource_content(uri):
     if uri not in RESOURCES:
         raise ProtocolError(-32002, '没有这个面板资源。')
-    inline = uri != PANEL
-    modes = {ENTRY: ['inline', 'fullscreen'], RECEIPT: ['inline'], PANEL: ['fullscreen']}[uri]
+    inline = uri in (ENTRY, RECEIPT)
+    modes = {ENTRY: ['inline', 'fullscreen'], RECEIPT: ['inline'],
+             PANEL: ['fullscreen'], WORKSPACE: ['fullscreen']}[uri]
     meta = {'ui': {'prefersBorder': False, 'csp': {'connectDomains': [], 'resourceDomains': []}},
             'openai/ui': {'availableDisplayModes': modes, 'preferredDisplayMode': modes[0]}}
     if inline:
         meta.update({'openai/widgetShowCodexWidgetInline': True, 'openai/widgetHideAttribution': True,
                      'openai/widgetHeightHint': 49, 'openai/widgetMinFrameHeight': 0})
     page = (ROOT / 'assets/threads.html').read_text(encoding='utf-8')
-    view = {PANEL: 'panel', ENTRY: 'entry', RECEIPT: 'receipt'}[uri]
+    view = {PANEL: 'panel', WORKSPACE: 'workspace', ENTRY: 'entry', RECEIPT: 'receipt'}[uri]
     page = page.replace('__DIRECTOR_VIEW__', view).replace('__DIRECTOR_VERSION__', VERSION)
     return {'uri': uri, 'mimeType': MIME, 'text': page, '_meta': meta}
 
@@ -281,7 +288,7 @@ def call(params):
             raise ValueError('宿主提供的聊天身份无效。')
         actor = panel_state.uuid_text(meta['threadId']) if 'threadId' in meta else None
         key = args.get('view_key')
-        if actor and meta.get('hostId', 'local') != 'local':
+        if meta.get('hostId', 'local') != 'local':
             raise ValueError('项目空间仅支持本机 Codex 聊天。')
         local_identity = bool(actor and meta.get('hostId') == 'local')
         if actor and 'hostId' not in meta:
@@ -331,16 +338,23 @@ def call(params):
                                         panel=True, expected_rev=args.get('expected_rev'))
             return response(project_store.snapshot(actor, include_usage=True), '已保存项目共享记忆。')
         if name == 'show_receipt' or 'receipt_turn' in args:
+            if 'panel_link' in args:
+                raise ValueError('请在协调者对话中打开派工回执。')
             if name == 'show_receipt' and not actor:
                 raise ValueError('请在协调者对话中打开派工回执。')
             return response(panel_receipts.receipt(actor, key, args.get('receipt_turn')), '派工回执')
-        if name == 'open_panel_link' and not actor:
-            raise ValueError('请从当前项目对话打开面板。')
-        data = project_store.snapshot(actor, key, include_usage=name in ('show_panel', 'open_panel_link', 'snapshot'))
+        if name == 'show_workspace':
+            # A global entrypoint has its own host thread. Scope it only after the View receives the link.
+            return response(project_store.snapshot(), '项目空间')
+        panel_link = args.get('panel_link')
+        read_actor = actor
+        if (key or panel_link) and actor and panel_state.thread_record(actor) is None:
+            # An extension host UUID is not a native chat identity. Require a separate read-only grant.
+            read_actor = None
+        data = project_store.snapshot(read_actor, key, panel_link=panel_link,
+                                      include_usage=name in ('show_panel', 'open_panel_link', 'snapshot'))
         if not local_identity:
             data['can_edit'] = False
-        if name == 'open_panel_link' and not data.get('paired'):
-            raise ValueError('请从当前项目对话打开面板。')
         if name == 'open_thread':
             data = open_registered(data, args['thread_id'])
             label = '已请求打开聊天。' if data['opened'] else '桌面端未能打开聊天。'

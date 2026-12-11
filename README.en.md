@@ -42,6 +42,8 @@ To upgrade, rerun the install command for your system. After active tasks finish
 
 ## Using the project dashboard
 
+Open **项目指挥台** (Project dashboard) in a project chat's side panel. The current chat determines the project and management permissions. The **打开项目空间** (Open project space) link in a new coordinator reply opens a local read-only view of that project. Reopen the same link without entering a pairing key. Older links and unconnected views show the connection steps, with an optional pairing key form.
+
 The sidebar shows **Waiting for you**, **In progress**, **Replied**, **Shared Project Memory**, **Token Usage**, and **Completed**, in that order. The **Unassigned existing chats** and **Excluded from collaboration** sections appear at the bottom when they have entries.
 
 | What you want to do | Where to go |

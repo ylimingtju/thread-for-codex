@@ -122,7 +122,9 @@ class WorkerReply(unittest.TestCase):
             for body in [None, '', ' \n', '```md\n示例\n```\n\n' + footer, '正文\n\n' + footer + '\n',
                          '正文\n' + footer, '正文\n\n' + footer.replace('← 返回协调者', '↩ 返回项目协调者')]:
                 self.assertIsNone(emit('Stop', stop_hook_active=False, last_assistant_message=body))
-            panel = '[打开项目空间](https://thread-for-codex.invalid/panel)'
+            panel = emit('UserPromptSubmit', session_id=parent)['hookSpecificOutput']['additionalContext'].splitlines()[-1]
+            self.assertRegex(panel, r'^\[打开项目空间\]\(codex://plugins/codex-director@director-local/app/'
+                                    r'show_workspace\?path=%2Fproject%2F[A-Za-z0-9_-]{32}\)$')
             for name, fields in [('UserPromptSubmit', {}), ('SessionStart', {'source': 'resume'})]:
                 self.assertEqual(emit(name, session_id=parent, **fields)['hookSpecificOutput']
                                  ['additionalContext'].splitlines()[-1], panel)

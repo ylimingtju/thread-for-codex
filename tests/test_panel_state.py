@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,10 +105,6 @@ class PanelLifecycle(unittest.TestCase):
     def test_worker_reply_footer(self):
         director, worker, ordinary = (str(uuid4()) for _ in range(3))
         script = Path(state.__file__).with_name("worker_reply.py")
-        footers = {
-            director: f"[打开项目空间]({state.PANEL_LINK})",
-            worker: f"[← 返回协调者](codex://threads/{director})",
-        }
         with tempfile.TemporaryDirectory(prefix="Director's 测试 ") as directory, patch.dict(
             environ, CODEX_HOME=directory
         ):
@@ -123,6 +120,12 @@ class PanelLifecycle(unittest.TestCase):
                 db.execute("INSERT INTO directors VALUES(?, 'Project', 'main-key')", (director,))
                 db.execute("""INSERT INTO workers(director, thread_id, view_key, title, status, summary, updated)
                               VALUES(?, ?, 'worker-key', 'Task', 'completed', 'Done', 1)""", (director, worker))
+            project = project_store.resolve_hook_context(director)
+            path = '/project/' + project_store.panel_link_token(project['project_id'])
+            footers = {
+                director: f"[打开项目空间]({state.WORKSPACE_LINK}?path={quote(path, safe='')})",
+                worker: f"[← 返回协调者](codex://threads/{director})",
+            }
             events = {
                 "SessionStart": {"source": "resume"},
                 "UserPromptSubmit": {"prompt": "Continue"},
