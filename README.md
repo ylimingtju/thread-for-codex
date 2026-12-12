@@ -1,65 +1,123 @@
-# Thread for Codex
+# Thread for Codex 3.0.0
 
-**在 Codex 的项目指挥台分派任务、查看进展，并回到各个执行串继续追问。**
+在一个 Codex 项目里，把目标交给协调者，让不同聊天分头处理。你可以随时看进度，点回负责的聊天追问细节。
 
-中文 · [English](README.en.md)
+简体中文 · [English](README.en.md)
 
-| 系统 | 可下载版本 | 安装包 |
-| --- | --- | --- |
-| macOS | **v2.0.0** | [下载 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-macos.zip) |
-| Windows | **v2.0.0** | [下载 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-windows.zip) |
+[快速上手](docs/quick-start.md) · [升级与回退](docs/upgrade.md#中文) · [更新说明](CHANGELOG.md#v300)
 
-[安装说明](#安装与启动) · [v2.0.0 更新说明](CHANGELOG.md#v200) · [早期版本实测与常见问题](docs/release-v1.1.0.md#zh)
+[v3.0.0 发布说明与附件](https://github.com/ylimingtju/thread-for-codex/releases/tag/v3.0.0)
 
-![Thread for Codex：主线统筹，分线追问](docs/images/github-cover.jpg)
+| 系统 | 版本 | 安装包 | 解压后在安装包根目录运行 |
+| --- | --- | --- | --- |
+| macOS | v3.0.0 | [thread-for-codex-macos.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/thread-for-codex-macos.zip) | `python3 install.py` |
+| Windows | v3.0.0 | [thread-for-codex-windows.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/thread-for-codex-windows.zip) | PowerShell 中运行 `py -3 .\install.py` |
 
-https://github.com/user-attachments/assets/0856a18c-5c2a-4331-8852-6e93fce16e8e
+![Thread for Codex 3.0.0 中文封面](docs/images/v3/cover-zh.jpg)
 
-![Thread for Codex v2.0 项目指挥台示意](docs/images/panel-preview-v2.0.png)
+## 视频演示 · 3 分 36 秒
 
-比如做一份城市步行指南，可以在协调者聊天里定方向，让一个执行串规划路线、另一个核对地图。路线串需要你选河畔还是老城时，问题会出现在右栏，点标题就能在原串答复。
+[![小记 Notes 深色模式视频封面](docs/images/v3/video-cover.png)](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/Thread-for-Codex-3.0.0-1080p-1.25x.mp4)
 
-同一 Codex 项目内未归档的主聊天会自动纳入项目空间。协调者根据长期分工和最近的派工安排工作，并记录项目目标及已确认决定。执行串会收到尚未同步的项目共识。
+[1080p 视频](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/Thread-for-Codex-3.0.0-1080p-1.25x.mp4) · [1440p 视频](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/Thread-for-Codex-3.0.0-1440p-1.25x.mp4) · [中文字幕](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/Notes-1.25x.zh.srt) · [英文字幕](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/Notes-1.25x.en.srt)
+
+*中文男声讲解，配中英文字幕。协作流程使用示例数据，03:00 起展示小记 Notes 的实际深浅色切换。*
+
+<details>
+<summary>查看 11 个章节</summary>
+
+- `00:00` 给小记加上深色模式
+- `00:12` 协调者、界面串与测试串
+- `00:24` 选择安装包与 macOS 安装
+- `00:44` 首次启用协调者
+- `01:00` 交代需求与任务顺序
+- `01:24` 在右栏查看进度
+- `01:44` 决定首次打开时的主题
+- `02:12` 界面交付后再测试
+- `02:36` 查看交付与本地测试结果
+- `03:00` 小记 Notes 实际操作
+- `03:20` 协作流程回顾与项目入口
+
+</details>
+
+## 给小记 Notes 加上深色模式
+
+如果界面和测试在两个聊天里推进，你得记着把配色决定转给测试串，还要判断界面何时可以开始测。下面用一个虚构项目演示如何把这些要求一次交代清楚。
+
+![协调者与小记项目右栏全景](docs/images/v3/overview.png)
+
+*在协调者聊天里安排工作，在右栏查看各串进度。*
+
+> 给小记 Notes 增加深色模式。界面串负责配色和主题切换，测试串先准备检查项。等界面串交付后，再请测试串实际验证。
+
+![小记深色模式的分工与先后顺序](docs/images/v3/workflow-zh.png)
+
+*配色设计和准备检查项可以并行，实际测试要等界面交付。*
+
+### 1. 看谁接手了任务
+
+协调者按你点名的聊天或已有分工选串。界面串开始改界面，测试串可以同时准备检查项。收到派工或入队回执后，协调者简短说明分工，你就可以继续安排其他工作。
+
+![界面串和测试串的派工示例](docs/images/v3/step-1-dispatch.png)
+
+*查看派工回执，确认各串分别负责什么。*
+
+### 2. 从右栏看进度
+
+点协调者回复末尾的「打开项目空间」。右栏显示短摘要、原串入口和 Token 用量。你也可以留在协调者聊天里问进度。
+
+| 分组 | 在小记里可能看到什么 |
+| --- | --- |
+| 等你回复 | 界面串需要你决定首次启动时的主题 |
+| 进行中 | 测试串正在准备检查项，或任务已排队 |
+| 已完成 | 某项工作已交付，点标题可查看结果 |
+
+![等你回复、进行中、已完成三组状态](docs/images/v3/step-2-panel.png)
+
+*先看「等你回复」，找到需要你决定的事项。*
+
+### 3. 在界面串作决定
+
+在界面串确认首次启动时的主题。点「← 返回协调者」只会切换聊天。回到协调者后，可以这样确认决定和交接安排。
+
+> 请确认「首次启动默认跟随系统，允许手动切换」已记入项目决定，安排实测时把这条要求发给测试串。
+
+测试串可能已经在准备检查项。新决定会随相关的后续派工传递，正在执行的回合不会因此实时更新。
+
+![界面串中的首次启动主题选择](docs/images/v3/step-3-decision.png)
+
+*首次启动跟随系统，之后仍可手动切换。*
+
+### 4. 回到原串核对结果
+
+最初的请求已包含实测。界面交付满足约定条件后，协调者按原委托接力。若无法即时触发，下次给协调者发消息时会先核对回执和最新指示，再补派仍需执行的步骤。无需重复委托，可以直接问进度。
+
+> 测试串收到主题决定了吗？实测现在是待派、已排队，还是已开始？
+
+有结果后，点简报中的原串链接，查看首次启动、手动切换和两套配色下的文字可读性检查结果。想了解某个按钮的对比度，可以直接在测试串追问。
+
+![测试串的交付摘要和原串入口](docs/images/v3/step-4-result.png)
+
+*回到原串查看测试结果，针对具体问题继续追问。*
+
+![同一时刻的浅色与深色右栏及 Token 用量](docs/images/v3/themes.png)
+
+*两种主题展示同一组任务和 Token 用量，图中为示例数据。*
+
+## 派工、接力与通知
+
+- **派工后可以继续聊天。** 目标空闲且没有待办时直发，忙碌、排队或状态不明时尝试加入原生队列。只有明确要求等待，协调者才留在当前回合等结果。
+- **按交付条件接力。** 若 Codex 无法即时触发，下一次给协调者发消息时会先核对取消、改口和已有回执，再补派符合条件的步骤。无需重复交代。
+- **在聊天中管理协作。** 调整分工、整理旧聊天、更新共享决定或切换协调者，都在聊天中提出。右栏只读，加载失败时仍可在聊天中继续。
+- **完成通知和派工回执分开看。** Codex 支持并已开启原生通知时，可收到完成提醒。下次与协调者对话时补报结果和原串链接。请以派工或入队回执判断下一步是否已安排。
+
+协调者空闲时的即时接力、免额外模型调用的聊天内直投、归档恢复及 Windows 3.0 安装与升级仍待桌面验收。[查看版本变化](CHANGELOG.md)
 
 ## 安装与启动
 
-需要已登录的 Codex 桌面端、支持 `codex plugin` 的 Codex 命令行，以及 Python 3.9 或以上。插件只使用 Python 标准库。
+需要已登录的 Codex 桌面端、支持 `codex plugin` 的命令行和 Python 3.9 或以上。解压并运行上方对应命令，在项目聊天里说「把当前聊天设为本项目的协调者」，然后交代第一项任务。
 
-1. 下载并解压对应系统的 ZIP。在源码根目录运行安装命令。两份 ZIP 来自同一提交，使用同一安装器。也可用 Git 检出标签 `v2.0.0`。macOS 用户请选一个准备长期保留的目录。
-
-   | 系统 | 安装命令 |
-   | --- | --- |
-   | Windows PowerShell | `py -3 .\install.py` |
-   | macOS | `python3 install.py` |
-
-   Windows 也可使用 `python .\install.py`。安装器优先使用 Microsoft Store 版 Codex 自带的命令行，再查找 PATH 中的 `codex.exe` 和常见独立安装路径。可用 `--codex 'C:\path\to\codex.exe'` 指定命令行程序。Windows 安装器会在 Codex 数据目录准备本地插件源并记录 Python 路径，更换 Python 后请重新运行安装器。
-
-2. 在项目内打开选定的聊天并说「把当前聊天设为本项目的协调者」，也可在输入框选中并发送 Thread for Codex 插件。同项目的旧串自动显示，未收到派工的聊天在「未派工旧串」中。每个项目有一位协调者，可以从面板切换。
-
-3. 接着说具体任务，例如「让路线串列出两个周末方案，让地图串核对沿途站点」。空闲且无待办的执行串会直接收到任务，忙碌、已有队列或状态不明的执行串会在原生队尾排队。点协调者回复末尾的「打开项目空间」可打开右侧项目指挥台，点执行串回复末尾的「← 返回协调者」可回到当前协调者。
-
-升级时，重新运行对应平台的安装命令。现有任务结束后退出并重新打开 Codex。在「设置 → Hooks」审查 `SessionStart`、`UserPromptSubmit` 和 `Stop`，如 Codex 提示规则有变化，请信任更新后的规则。已有聊天与可识别的项目记录会保留。 [Hook 说明](plugins/codex-director/hooks/README.md)
-
-## 使用右侧项目指挥台
-
-面板从上到下依次为「等你回复」「进行中」「已回复」「项目共享记忆」「Token 用量」「已完成」。有对应记录时，底部还会显示「未派工旧串」和「已移出协作」。
-
-| 要做的事 | 操作 |
-| --- | --- |
-| 看进展或在原串答复 | 看各组标题下的问题或答复摘要。点聊天标题打开原串。排队等状态显示在标题旁。 |
-| 调整简称、分工或状态 | 在执行串的「⋯」菜单编辑简称与分工，标为已完成或重新打开。重新打开会保留摘要，收到新追问后开始新一轮。 |
-| 切换协调者 | 在目标聊天的右栏点「设为协调者」，或用对应条目的「⋯」菜单。 |
-| 一键整理线程 | 在协调者右栏点「整理线程」。协调者会整理分工与共享决定，并把确认冗余的聊天移出协作。若宿主无法直接发送，按面板提示复制并发送指令。 |
-| 移出或恢复协作 | 从条目的「⋯」菜单移出，在「已移出协作」中恢复。聊天历史保留。 |
-| 看文件撞车提醒 | 两个活跃执行串近期修改同一文件时，面板顶部会提示相关聊天与路径。 |
-| 编辑共享记忆 | 展开「项目共享记忆」查看或编辑项目简介和决定。后续派工或提问时，执行串会收到尚未同步的变动。 |
-| 查看用量 | 展开「Token 用量」按模型查看输入、输出和合计，已有聊天从首次项目派工起算。 |
-
-## 本机数据与版本切换
-
-面板记录保存在 `~/.codex/codex-director/panel.sqlite3`；设置了 `CODEX_HOME` 时使用相应目录。面板从 Codex 本机记录读取任务状态和 Token 用量，刷新时无需调用模型。具体数据范围见 [隐私说明](PRIVACY.md)。
-
-如果装过作者原版，安装器会保留它并启用 Thread for Codex。要切回原版，在安装命令后加 `--restore-original`。若已打开的 Codex 仍显示旧插件入口，保存工作后重新打开应用。
+[快速上手与常见问题](docs/quick-start.md) · [迁移与回退](docs/upgrade.md#中文) · [本机数据与隐私](PRIVACY.md#简体中文) · [Hook 设置](plugins/codex-director/hooks/README.md)
 
 ## 来源与许可
 

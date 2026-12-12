@@ -9,8 +9,8 @@ import re
 from threading import Lock
 
 
-FIELDS = ("input_tokens", "output_tokens", "total_tokens")
-ZERO = (0, 0, 0)
+FIELDS = ("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens")
+ZERO = (0, 0, 0, 0)
 EVENT = re.compile(rb'"type"\s*:\s*"(?:task_started|token_count)"')
 LOCK = Lock()
 
@@ -23,14 +23,27 @@ def _usage(data):
         return None
     total = data.get("total_tokens", inp + out)
     if type(total) is int and total >= 0:
-        return inp, out, total
+        cached = data.get("cached_input_tokens")
+        if type(cached) is not int or not 0 <= cached <= inp:
+            cached = None if inp else 0
+        return inp, out, total, cached
     return None
 
 
 def _add(models, model, counts):
-    row = models.setdefault(model, [0, 0, 0])
+    row = models.setdefault(model, list(ZERO))
     for index, count in enumerate(counts):
-        row[index] += count
+        row[index] = None if count is None or row[index] is None else row[index] + count
+
+
+def _difference(current, previous):
+    inp, out, total = (a - b for a, b in zip(current[:3], previous[:3]))
+    cached = None
+    if current[3] is not None and previous[3] is not None:
+        difference = current[3] - previous[3]
+        if 0 <= difference <= inp:
+            cached = difference
+    return inp, out, total, 0 if inp == 0 else cached
 
 
 def _timestamp(value):
@@ -70,27 +83,33 @@ class _Counts:
             if last is None:
                 self.partial |= uncertain
                 return
-            event = (self.turn_id, timestamp, last)
+            event = (self.turn_id, timestamp, last[:3])
             if event == self.last_only_event:
                 return
             self.last_only_event = event
             delta = last
-            self.cumulative = tuple(a + b for a, b in zip(previous or ZERO, last))
+            self.cumulative = tuple(None if a is None or b is None else a + b for a, b in zip(previous or ZERO, last))
         else:
             self.last_only_event = None
             self.cumulative = current
-            delta = tuple(a - b for a, b in zip(current, previous or ZERO))
-            if any(value < 0 for value in delta):
+            delta = _difference(current, previous or ZERO)
+            if previous is None and cutoff is not None and last is None and any(current[:3]):
+                # The surviving cumulative snapshot may include requests before the boundary.
+                self.partial |= uncertain
+                return
+            if any(value < 0 for value in delta[:3]):
                 # The runtime reset its cumulative counters.
                 delta = last or current
-            elif previous is None and last is not None and last != current:
+            elif previous is None and last is not None and last[:3] != current[:3]:
                 # The first surviving snapshot can include an earlier, unlabelled prefix.
-                prefix = tuple(a - b for a, b in zip(current, last))
-                if all(value >= 0 for value in prefix):
+                prefix = _difference(current, last)
+                if all(value >= 0 for value in prefix[:3]):
                     if cutoff is None:
                         _add(self.models, "unknown", prefix)
                     self.partial |= uncertain
                     delta = last
+            if delta[3] is None and last is not None and last[:3] == delta[:3]:
+                delta = last
         confirmed_zero = self.model != "unknown" and current in (ZERO, None) and last in (ZERO, None)
         if in_scope and (any(delta) or confirmed_zero):
             _add(self.models, self.model, delta)
@@ -209,5 +228,7 @@ def usage_for_threads(sources):
             partial |= counts.partial
     rows = sorted(models.items(), key=lambda row: (-row[1][2], row[0]))
     totals = [sum(values[i] for values in models.values()) for i in range(3)]
+    cached = [counts[3] for counts in models.values()]
+    totals.append(sum(cached) if cached and None not in cached else None)
     return {**dict(zip(FIELDS, totals)), "partial": partial,
             "models": [{"model": model, **dict(zip(FIELDS, values))} for model, values in rows]}

@@ -6,6 +6,49 @@ import panel_state as state
 import project_store
 
 
+def pending_hint(actor, turn_id, project_id):
+    """Surface unresolved attempts, never re-submit from a hook."""
+    if not turn_id or not project_store._valid_project(project_id):
+        return ""
+    with project_store._read_store() as db:
+        rows = db.execute("""SELECT a.task_id,a.step_id,a.version,a.target,a.outcome,a.attempt_id
+            FROM v3_attempts a JOIN v3_tasks t USING(project_id,task_id,version)
+            WHERE a.project_id=? AND a.actor=? AND t.cancelled=0 AND a.auth_turn<>?
+              AND a.outcome IN ('unknown','failed','prepared')
+              AND NOT EXISTS(SELECT 1 FROM v3_attempts b WHERE b.project_id=a.project_id
+                  AND b.task_id=a.task_id AND b.version=a.version AND b.step_id=a.step_id AND b.rowid>a.rowid)
+            ORDER BY a.rowid""", (project_id, actor, turn_id))
+        lines = []
+        members = None
+        for row in rows:
+            if members is None:
+                pid, members = project_store._verified_members(db, actor)
+                if pid != project_id:
+                    return ""
+            if row["target"] not in members:
+                continue
+            if row["outcome"] == "failed":
+                lines.append(f"未提交 {row['task_id']} v{row['version']} {row['step_id']}。"
+                             "查 project_task(status)，目标空闲或队列可用后按原委托补派，沿用标识和范围，retry=true。")
+            else:
+                lines.append(f"结果不明，先 project_task(reconcile,attempt_id={row['attempt_id']})，勿重发。")
+            if len(lines) == 5:
+                break
+    return "\n".join(lines)
+
+
+def offer_reports(actor, events):
+    """Bind extra pages and changed verdicts to the active reply, without acknowledging them."""
+    if not events:
+        return
+    with project_store.write_store() as db:
+        project, _, _, _ = project_store._require_writer(db, actor)
+        turn = project_store.tasks.active_turn(actor)
+        db.executemany("""INSERT OR IGNORE INTO v3_reports(project_id,actor,turn_id,event_id)
+                       SELECT project_id,?,?,seq FROM v3_events WHERE project_id=? AND seq=?""",
+                       [(actor, turn, project["project_id"], e["event_id"]) for e in events])
+
+
 def reply_status(history, owner, worker, tool, prompt, sent_ms):
     # Compare the actual inbound delegation. A later direct question in this worker is unrelated.
     template = "<codex_delegation>\n  <source_thread_id>{}</source_thread_id>\n  <input>{}</input>\n</codex_delegation>"
@@ -39,7 +82,7 @@ def turn_status(inbound):
 def receipt(actor, key, turn_id=None):
     if not actor and not key:
         raise ValueError("请在协调者对话中打开派工回执。")
-    context = project_store.get_context(actor, key)
+    context = project_store.snapshot(actor, key)
     owner = context.get("coordinator_id")
     if not owner or (actor and actor != owner) or (not actor and key != context["view_key"]):
         raise ValueError("当前聊天与派工回执不匹配。")
@@ -59,10 +102,10 @@ def receipt(actor, key, turn_id=None):
         for tool in ("create_thread", "send_message_to_thread", "enqueue_task", "project_dispatch"):
             for args, result, sent_ms in state.dispatch_receipts(history, owner, tool, turn_id):
                 prompt = args["prompt"]
-                if tool == "send_message_to_thread" and not prompt.startswith(state.DISPATCH_PREFIX):
+                if not prompt.startswith(state.DISPATCH_PREFIX):
                     continue
                 target, pending = result.get("threadId"), result.get("clientThreadId")
-                if target in excluded:
+                if target in excluded or target == owner:
                     continue
                 worker = by_thread.get(target) or by_pending.get(pending)
                 if worker is None:
@@ -91,10 +134,7 @@ def receipt(actor, key, turn_id=None):
                     "status": status,
                     "sent_ms": sent_ms,
                 }
-                if tool in ("enqueue_task", "project_dispatch"):
-                    row["task_title"] = prompt.partition("\n")[0][len(state.DISPATCH_PREFIX):].strip()
-                else:
-                    row["task_title"] = state.task_excerpt(prompt)
+                row["task_title"] = state.task_excerpt(prompt)
                 rows.append(row)
     rows.sort(key=lambda row: row.get("sent_ms", 0))
     return {"paired": True, "role": "director", "director_id": owner, "view_key": context["view_key"],

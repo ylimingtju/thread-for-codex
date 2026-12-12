@@ -1,4 +1,23 @@
-"""Project-scoped collaboration state over the local Codex indexes."""
+"""Project-scoped collaboration state over read-only local Codex indexes.
+
+3.0 integration (all actor IDs come from the host, never from tool arguments):
+  project_summary(actor), candidate_page(actor, *, query='', cursor='', limit=12,
+      include_archived=True, include_excluded=True), decision_page(actor, *, after=0, limit=10)
+  plan_step(actor, *, task_id, step_id, target, topic, scope, version=1,
+      depends_on=(), condition='', authorization_turn_id=None)
+  prepare_dispatch(actor, *, target, topic, prompt, force_queue=False, task_id=None,
+      step_id='main', version=1, depends_on=(), condition='', authorization_turn_id=None,
+      decision_ids=None, retry=False) -> v2 fields + task_id/step_id/version/attempt_id.
+      Only action=send_direct authorizes one direct call. queued, pending, unknown,
+      delivered, cancelled and duplicate do not. Never synthesize a host receipt.
+  reconcile_dispatch(actor, *, task_id=None, attempt_id=None); task_status(actor, *, task_id)
+  change_task(actor, *, task_id, version, action, authorization_turn_id=None)
+  delivery_page(actor, *, after=0, limit=5, channel='report') -> events/next_cursor/has_more
+  review_delivery(actor, *, event_id, version, accepted, evidence, needs_user=False)
+  acknowledge_delivery(actor, *, event_id, channel='report', turn_id=None)
+  record_worker_stop(actor, turn_id); coordinator_delta_brief(actor, *, consume=False)
+      Stop and page reads are hints only. Reconcile on the next coordinator prompt.
+"""
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
@@ -8,8 +27,11 @@ import re
 import secrets
 import sqlite3
 import time
+from uuid import uuid5, UUID
+from xml.sax.saxutils import escape
 
 import panel_state as state
+import project_tasks as tasks
 from panel_usage import usage_for_threads
 
 
@@ -69,10 +91,7 @@ def _mapping(data, key):
 
 
 def _main_thread(row):
-    return row and not row.get("attached_thread_parent_id") and (
-        row.get("thread_source") in ("agent_created_thread", "user", "chatgpt_handoff")
-        or (row.get("thread_source") is None and row.get("source") == "vscode")
-    )
+    return state.is_main_thread(row)
 
 
 def _valid_project(value):
@@ -85,9 +104,12 @@ def _project_id(row, saved):
     local_id = row.get("project_id")
     assignment = _mapping(saved, "thread-project-assignments").get(uid)
     host = _mapping(saved, "thread-project-membership-host-ids").get(uid)
-    if host not in (None, "local"):
+    projectless = saved.get("projectless-thread-ids", [])
+    if host not in (None, "local") or (isinstance(projectless, list) and uid in projectless):
         return False
     if _valid_project(local_id):
+        if uid in _mapping(saved,"thread-project-assignments") and _project_id({"id":uid},saved) != local_id:
+            return False
         return local_id
     if local_id:
         return False
@@ -97,34 +119,12 @@ def _project_id(row, saved):
             return False
         redirects = _mapping(_mapping(saved, "app-server-project-id-by-legacy-project-id-by-host"), "local")
         return redirects.get(assigned, assigned) if _valid_project(redirects.get(assigned, assigned)) else assigned
-    return None
+    return False if uid in _mapping(saved,"thread-project-assignments") else None
 
 
 def _native(*, ids=(), project_id=None, saved=None):
-    saved = _global_state() if saved is None else saved
-    ids = set(ids)
-    if project_id and not project_id.startswith("legacy:"):
-        for uid in _mapping(saved, "thread-project-assignments"):
-            if _project_id({"id": uid}, saved) == project_id:
-                ids.add(uid)
-    if not ids and not project_id:
-        return {}
-    try:
-        with state.readonly(state.home() / "state_5.sqlite") as db:
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(threads)")}
-            fields = ["id", "archived", "archived_at", "created_at", "updated_at", "thread_source", "source",
-                      "name", "title", "first_user_message", "project_id", "attached_thread_parent_id", "rollout_path"]
-            selected = ",".join(field for field in fields if field in columns)
-            query = f"SELECT {selected} FROM threads WHERE id IN (SELECT value FROM json_each(?))"
-            args = [json.dumps(sorted(ids))]
-            if project_id and "project_id" in columns:
-                query += " OR project_id=?"
-                args.append(project_id)
-            return {row["id"]: dict(row) | {"archived": bool(row["archived"]),
-                    "archived_at": row["archived_at"] if "archived_at" in columns else None}
-                    for row in db.execute(query, args)}
-    except sqlite3.Error:
-        return {}
+    return state.native_threads(ids, project_id=None if (project_id or "").startswith("legacy:") else project_id,
+                                saved=saved)
 
 
 def _native_project_name(project_id, saved, fallback="Codex 项目"):
@@ -241,7 +241,8 @@ def _migrate_project(db, project_id, directors, workers, tables, native, saved):
 @contextmanager
 def write_store():
     with state.write_database() as db:
-        for statement in SCHEMA:
+        tasks.upgrade_steps(db)
+        for statement in SCHEMA + tasks.SCHEMA:
             db.execute(statement)
         ensure_migrated(db)
         yield db
@@ -249,9 +250,10 @@ def write_store():
 
 @contextmanager
 def _read_store():
-    if state.panel_db().is_file():
+    if state.panel_db().is_file() and not state.panel_db().is_symlink():
         with state.readonly(state.panel_db()) as db:
-            if "projects" in _tables(db):
+            if ("v3_candidates" in _tables(db)
+                    and any(r["name"] == "scope_hash" for r in db.execute("PRAGMA table_info(v3_steps)"))):
                 db.execute("BEGIN")
                 yield db
                 return
@@ -266,14 +268,80 @@ def _registered(db, uid):
     return db.execute("SELECT * FROM project_threads WHERE thread_id=?", (uid,)).fetchone()
 
 
+def _created_members(db, saved, *, project_id=None, actor=None):
+    """Fill a missing assignment only from both ends of a native local creation."""
+    try:
+        with state.readonly(state.home() / "thread_history_1.sqlite") as history:
+            if actor:
+                source = history.execute("""SELECT json_extract(item_json,'$.output') FROM thread_items
+                    WHERE thread_id=? AND item_type='functionCallOutput'
+                    AND json_extract(item_json,'$.namespace')='codex_app'
+                    AND json_extract(item_json,'$.name')='create_thread'
+                    ORDER BY rollout_ordinal LIMIT 1""", (actor,)).fetchone()
+                match = re.match(r"<codex_delegation>\s*<source_thread_id>([0-9a-f-]{36})</source_thread_id>",
+                                 source[0] if source and isinstance(source[0], str) else "")
+                if not match:
+                    return {}
+                creator = _native(ids=[match[1]], saved=saved).get(match[1])
+                project_id = _project_id(creator, saved) if creator else None
+            if not _valid_project(project_id):
+                return {}
+            project = db.execute("SELECT coordinator_id,created FROM projects WHERE project_id=?",
+                                 (project_id,)).fetchone()
+            if not project or not project["coordinator_id"]:
+                return {}
+            owner = project["coordinator_id"]
+            creator = _native(ids=[owner], saved=saved).get(owner)
+            prior = _registered(db, owner)
+            if (not creator or creator["archived"] or _project_id(creator, saved) != project_id
+                    or prior and (prior["excluded"] or prior["project_id"] != project_id)):
+                return {}
+            redirects = _mapping(_mapping(saved, "app-server-project-id-by-legacy-project-id-by-host"), "local")
+            receipts = {}
+            for args, result, stamp in state.dispatch_receipts(history, owner, "create_thread"):
+                uid, target = result.get("threadId"), _mapping(args, "target")
+                pid = target.get("projectId")
+                if (not isinstance(uid, str) or uid == owner or actor and uid != actor
+                        or stamp < project["created"] * 1000 or result.get("hostId") != "local"
+                        or target.get("type") != "project" or not _valid_project(pid)
+                        or redirects.get(pid, pid) != project_id
+                        or _mapping(target, "environment").get("type") != "local"):
+                    continue
+                receipts[uid] = (stamp, args["prompt"])
+            if not receipts:
+                return {}
+            result = {}
+            template = ("<codex_delegation>\n  <source_thread_id>" + owner +
+                        "</source_thread_id>\n  <input>{}</input>\n</codex_delegation>")
+            for uid, row in _native(ids=receipts, saved=saved).items():
+                if (row.get("thread_source") != "agent_created_thread" or row["archived"]
+                        or _project_id(row, saved) is not None):
+                    continue
+                stamp, prompt = receipts[uid]
+                if history.execute("""SELECT 1 FROM thread_items WHERE thread_id=? AND created_at_ms>=?
+                        AND item_type='functionCallOutput' AND json_extract(item_json,'$.namespace')='codex_app'
+                        AND json_extract(item_json,'$.name')='create_thread'
+                        AND json_extract(item_json,'$.output') IN (?,?) LIMIT 1""",
+                        (uid, stamp, template.format(prompt), template.format(escape(prompt)))).fetchone():
+                    result[uid] = dict(row, project_id=project_id, creation_only=True)
+            return result
+    except sqlite3.Error:
+        return {}
+
+
 def _project_membership(db, uid, native, saved):
     if not _main_thread(native) or native["archived"]:
         return None
     known = _project_id(native, saved)
     old = _registered(db, uid)
+    if known is None and native.get("thread_source") == "agent_created_thread":
+        known = _created_members(db, saved, actor=uid).get(uid, {}).get("project_id")
     if known is False or (old and known and known != old["project_id"]):
         return None
-    return known or (old["project_id"] if old else None)
+    # Missing native evidence must not resurrect a moved/unassigned v2 member.
+    if known is None and old and old["project_id"].startswith("legacy:"):
+        return old["project_id"]
+    return known
 
 
 def resolve_project_for_thread(thread_id):
@@ -299,6 +367,7 @@ def _members(db, project_id):
     saved = _global_state()
     rows = db.execute("SELECT * FROM project_threads WHERE project_id=? ORDER BY rowid", (project_id,)).fetchall()
     native = _native(ids=[r["thread_id"] for r in rows if r["thread_id"]], project_id=project_id, saved=saved)
+    native.update(_created_members(db, saved, project_id=project_id))
     native = {uid: r for uid, r in native.items() if _project_membership(db, uid, r, saved) == project_id}
     return rows, native
 
@@ -463,7 +532,54 @@ def _board(project_id, actor=None, *, refresh=True):
             _, rows, _, _, forwards, _, _, created = loaded
             _persist_dispatches(db, project_id, rows, forwards, created)
             loaded = _load_board(db, project_id)
-    return _render_board(loaded, actor)
+    threads, native, owner = _render_board(loaded, actor)
+    with _read_store() as db:
+        _display_steps(db, project_id, threads, owner)
+    return threads, native, owner
+
+
+def _display_steps(db, pid, threads, owner):
+    """A read-only overlay. Preserve v2 status and only claim completion with matching evidence."""
+    active = {}
+    current = {r["thread_id"]:r for r in threads if r["thread_id"] and not r["excluded"] and not r["is_coordinator"]}
+    for step in tasks.steps(db,pid):
+        if step["cancelled"] or step["actor"] != owner or step["target"] not in current:
+            continue
+        uid = step["target"]
+        if (step["status"] in ("delivered","queued","prepared","unknown")
+                and current[uid]["availability"] != "busy"):
+            tasks.preview_delivery(db,step)
+        if uid not in active or active[uid]["status"] == "accepted" or step["status"] == "waiting":
+            active[uid] = step
+    labels = {"check":"待核对交付条件","pending":"待前置步骤达标","ready":"待派工",
+              "prepared":"待核实送达","unknown":"待核对回执","failed":"提交或执行失败，待处理",
+              "rejected":"交付条件未满足","queued":"已入队","delivered":"已送达"}
+    for row in threads:
+        uid = row["thread_id"]
+        if uid not in active or row["excluded"] or row["is_coordinator"]:
+            continue
+        step = active[uid]
+        status = step["status"]
+        row["native_status"] = row["status"]
+        if status == "accepted":
+            if row["status"] == "ready" and row["availability"] == "busy":
+                row.update(status="running",display_status="running",summary="原串有新任务")
+            elif row["status"] == "ready" and not row["queued_count"]:
+                row.update(status="completed",display_status="completed",summary=step["delivery_summary"],
+                           turn_id=step["worker_turn"])
+            continue  # A newer native follow-up or queue takes priority.
+        if row["status"] == "ready":
+            row["status"] = "pending"
+        if status == "waiting":
+            row["status"] = "waiting"
+        if row["status"] == "waiting" and status not in ("waiting","check"):
+            row["status"] = "running"
+        row["display_status"] = "waiting" if row["status"] == "waiting" else "running"
+        row["display_reason"] = labels.get(status,"")
+        if step.get("delivery_summary"):
+            row["summary"] = step["delivery_summary"]
+        elif not row["summary"] or status in ("prepared","ready","pending","unknown","queued"):
+            row["summary"] = step["topic"]
 
 
 def _render_board(loaded, actor):
@@ -480,10 +596,12 @@ def _render_board(loaded, actor):
         forward = forwards.get(uid)
         if row["status"] == "archived":
             row["status"] = "ready"
-        if forward and row["status"] != "ready" and row["updated"] < forward[0] and not row["excluded"]:
+        if forward and (row["status"] == "ready" or row["updated"] < forward[0]) and not row["excluded"]:
             row.update(status="running", summary=forward[1], updated=forward[0], turn_id=None)
         status, summary, stamp = state.observed(row, turn, source, forward)
         status, depth = state.queue_status(status,uid,turn,depths,unstarted)
+        if row["status"] == "ready" and not forward and not assignments.get(uid):
+            status = "ready"  # Personal activity in an unassigned chat is outside the three groups.
         if not uid:
             title = row["summary"] or "待创建讨论串"
         else:
@@ -496,6 +614,9 @@ def _render_board(loaded, actor):
         if status in ("waiting", "review") and turn:
             summary = state.reply_excerpt(turn["final_answer"]) or summary
         shaped = {
+            "availability":state.dispatch_availability(turn,depth),
+            "display_status":state.display_status(status,turn,assigned=bool(row["status"] != "ready" or forward or assignment),
+                                                  excluded=row["excluded"],is_coordinator=uid == owner),
             "thread_id": uid, "pending_id": row["pending_id"], "alias": row["alias"], "title": title,
             "display_name": row["alias"] or title, "role_note": row["role_note"], "role": row["role_note"],
             "is_coordinator": bool(uid and uid == owner), "excluded": bool(row["excluded"]),
@@ -526,7 +647,7 @@ def _decisions(db, project_id):
                          ORDER BY position,created,id""", (project_id,)).fetchall()
 
 
-def _context(actor=None, view_key=None, *, include_usage=False):
+def _context(actor=None, view_key=None, *, include_usage=False, details=True):
     if actor is not None:
         resolved = resolve_project_for_thread(actor)
         if not resolved:
@@ -542,7 +663,7 @@ def _context(actor=None, view_key=None, *, include_usage=False):
             key_project = _project_for_key(db, view_key)
             if not key_project or key_project["project_id"] != project_id:
                 raise ValueError("配对码与当前聊天不匹配。")
-    rows, native, owner = _board(project_id, actor, refresh=bool(actor))
+    rows, native, owner = _board(project_id, actor, refresh=bool(actor) and details)
     titles = {row["thread_id"]: row["display_name"] for row in rows if row["thread_id"]}
     current = next((row for row in rows if actor and row["thread_id"] == actor), None)
     role = "coordinator" if actor and actor == owner else ("worker" if current and not current["excluded"] and owner
@@ -552,11 +673,11 @@ def _context(actor=None, view_key=None, *, include_usage=False):
         project = db.execute("SELECT * FROM projects WHERE project_id=?", (project_id,)).fetchone()
         decisions = [{**dict(row), "updated_at": _iso(row["updated"]),
                       "source_title": titles.get(row["source_thread_id"], "来源讨论")}
-                     for row in _decisions(db, project_id)]
+                     for row in (_decisions(db,project_id) if details else ())]
         if include_usage:
             starts = dict(db.execute("SELECT thread_id,since FROM project_usage_start WHERE project_id=?", (project_id,)))
-    collisions = detect_file_collisions(rows)
-    audit = project_health_audit(rows, collisions)
+    collisions = detect_file_collisions(rows) if details else []
+    audit = project_health_audit(rows, collisions) if details else {}
     result = {
         "paired": True, "project_id": project_id, "project_name": project["name"],
         "coordinator_id": owner, "coordinator_name": titles.get(owner), "current_role": role,
@@ -569,7 +690,10 @@ def _context(actor=None, view_key=None, *, include_usage=False):
         sources = [(native[row["thread_id"]].get("rollout_path"), starts.get(row["thread_id"]) or None)
                    for row in rows if row["thread_id"] in native and not row["excluded"]
                    and (row["thread_id"] == owner or row["thread_id"] in starts)]
-        result["usage"] = result["token_usage"] = usage_for_threads(sources)
+        try:
+            result["usage"] = result["token_usage"] = usage_for_threads(sources)
+        except (OSError, sqlite3.Error, ValueError):
+            result["usage_error"] = "用量暂不可用，请稍后重试。"
     return result
 
 
@@ -578,7 +702,7 @@ def get_context(actor=None, view_key=None):
 
 
 def snapshot(actor=None, view_key=None, *, include_usage=False):
-    result = _context(actor, view_key, include_usage=include_usage)
+    result = _context(actor, view_key, include_usage=include_usage,details=False)
     result["workers"] = result["threads"]
     return result
 
@@ -591,7 +715,7 @@ def list_threads(actor, *, include_excluded=False):
 
 
 def resolve_target(actor, target, *, allow_coordinator=False, include_excluded=False, context=None):
-    context = context or get_context(actor)
+    context = context or _context(actor,details=False)
     if not context["paired"]:
         raise ValueError("当前聊天不属于可用的本地项目。")
     selector = state.normalize_text(target, 240)
@@ -621,8 +745,8 @@ def resolve_target(actor, target, *, allow_coordinator=False, include_excluded=F
 
 
 def read_thread_digest(actor, *, thread_id=None, target=None, all_threads=False, max_turns=None):
-    result = get_context(actor)
-    if not result["paired"]:
+    result = _context(actor,details=False)
+    if not result["paired"] or not result.get("can_edit"):
         raise ValueError("当前聊天不属于可用的本地项目。")
     selected_id = state.uuid_text(thread_id) if thread_id is not None else None
     if selected_id is None and target is not None:
@@ -655,46 +779,214 @@ def read_thread_digest(actor, *, thread_id=None, target=None, all_threads=False,
     return {"project_id": result["project_id"], "coordinator_id": result["coordinator_id"], "threads": clean}
 
 
-def prepare_dispatch(actor, *, target, topic, prompt, force_queue=False):
+def _verified_members(db, actor):
+    project, rows, native, _ = _require_writer(db, actor)
+    pid = project["project_id"]
+    if not _valid_project(pid):
+        raise ValueError("旧记录缺少可核验的原生项目归属。")
+    return pid, native.keys() - {r["thread_id"] for r in rows if r["excluded"]}
+
+
+def project_summary(actor):
+    ctx = resolve_hook_context(actor)
+    if not ctx:
+        return {"paired": False}
+    return {k: v for k,v in ctx.items() if k != "view_key"} | {
+        "paired": True, "direct_report": False, "immediate_handoff": False,
+        "report_mode": "next_prompt", "handoff_mode": "next_prompt"}
+
+
+def plan_step(actor, *, task_id, step_id, target, topic, scope, version=1, depends_on=(),
+              condition="", authorization_turn_id=None):
+    _, row = resolve_target(actor, target)
+    with write_store() as db:
+        pid, members = _verified_members(db,actor)
+        uid = row["thread_id"]
+        if not uid or uid == actor or uid not in members:
+            raise ValueError("目标不属于当前项目。")
+        auth = tasks.active_turn(actor,authorization_turn_id)
+        step = tasks.register(db,pid,actor,auth,uid,task_id,step_id,version,topic,scope,depends_on,condition)
+        return {"task_id":task_id, "version":version, "step_id":step_id, "thread_id":uid,
+                "status":tasks.step_state(db,step)}
+
+
+def change_task(actor, *, task_id, version, action, authorization_turn_id=None):
+    """Existing native submissions are immutable here, including after cancellation."""
+    with write_store() as db:
+        pid, members = _verified_members(db,actor)
+        auth = tasks.active_turn(actor,authorization_turn_id)
+        task = tasks.current(db,pid,task_id,version,allow_cancelled=True)
+        if action not in ("cancel","resume","revise") or (task["cancelled"] and action == "revise"):
+            raise ValueError("需指定取消、恢复或修订。")
+        if action == "resume" and not task["cancelled"]:
+            raise ValueError("只能恢复已取消的任务。")
+        tasks.reconcile(db,pid,members,task_id=task_id)
+        if action == "revise":
+            version += 1  # A revised plan has no inherited submissions or satisfied conditions.
+        db.execute("""UPDATE v3_tasks SET version=?,cancelled=?,actor=?,auth_turn=?
+                   WHERE project_id=? AND task_id=?""", (version,int(action == "cancel"),actor,auth,pid,task_id))
+        sent = [dict(r) for r in db.execute("""SELECT version,step_id,attempt_id,outcome FROM v3_attempts
+                     WHERE project_id=? AND task_id=? AND outcome!='failed'""",(pid,task_id))]
+        return {"task_id":task_id, "version":version, "cancelled":action=="cancel",
+                "native_submissions_unchanged":sent}
+
+
+def task_status(actor, *, task_id):
+    with _read_store() as db:
+        pid, members = _verified_members(db,actor)
+        row = db.execute("SELECT version,cancelled FROM v3_tasks WHERE project_id=? AND task_id=?",
+                         (pid,tasks.token(task_id))).fetchone()
+        if not row:
+            raise ValueError("当前项目没有该任务。")
+        return {"task_id":task_id, **dict(row),
+                "steps":[s for s in tasks.steps(db,pid,task_id) if s["target"] in members]}
+
+
+def reconcile_dispatch(actor, *, task_id=None, attempt_id=None):
+    """After a timeout, re-read a native queue entry by client ID without submitting."""
+    if attempt_id:
+        import native_queue
+        with _read_store() as db:
+            pid, members = _verified_members(db,actor)
+            attempt = db.execute("""SELECT * FROM v3_attempts WHERE attempt_id=? AND project_id=?
+                    AND kind='queue' AND outcome IN ('unknown','prepared')""",(attempt_id,pid)).fetchone()
+        if (attempt and attempt["target"] in members and attempt["actor"] == actor and
+                (task_id is None or task_id == attempt["task_id"])):
+            try:
+                receipt = native_queue.submit(None,attempt["target"],attempt["client_id"],None)
+            except (ValueError,KeyError,TypeError,OSError):
+                receipt = None
+            if (isinstance(receipt,dict) and receipt.get("clientUserMessageId") == attempt["client_id"]
+                    and receipt.get("threadId",attempt["target"]) == attempt["target"] and receipt.get("id")):
+                with write_store() as db:
+                    project, current_members = _verified_members(db,actor)
+                    if project == pid and attempt["target"] in current_members:
+                        tasks.attempt_result(db,attempt_id,"queued",queue_id=receipt["id"],
+                                             client_id=attempt["client_id"])
+    with write_store() as db:
+        pid, members = _verified_members(db,actor)
+        ok = tasks.reconcile(db,pid,members,task_id=task_id,attempt_id=attempt_id)
+        records = [dict(r) for r in db.execute("""SELECT task_id,step_id,version,target,attempt_id,outcome,
+                   queue_id,client_id,worker_turn FROM v3_attempts WHERE project_id=? AND
+                   (? IS NULL OR task_id=?) AND (? IS NULL OR attempt_id=?) ORDER BY rowid DESC LIMIT 50""",
+                   (pid,task_id,task_id,attempt_id,attempt_id)) if r["target"] in members]
+        return {"verified_history":ok, "attempts":records}
+
+
+def _idle(target, row=None):
+    # Pending plans in the plugin are not evidence of a busy *native* worker.
+    if row and (row.get("queued_count") != 0 or
+                row.get("native_status",row["status"]) in ("unconfirmed","preparing","queued","running","pending")):
+        return False
+    try:
+        with state.readonly(state.home() / "thread_history_1.sqlite") as history:
+            turn = state.latest_turn(history,target)
+        depths = state.queue_depths([target])
+        depth = None if depths is None else depths.get(target,0)
+        return state.dispatch_availability(turn,depth) == "idle"
+    except sqlite3.Error:
+        return False
+
+
+def prepare_dispatch(actor, *, target, topic, prompt, force_queue=False, task_id=None,
+                     step_id="main", version=1, depends_on=(), condition="", authorization_turn_id=None,
+                     decision_ids=None, retry=False):
     import native_queue
 
     context, row = resolve_target(actor, target)
-    if context["current_role"] != "coordinator":
-        raise ValueError("只有当前项目协调者可以派工。")
-    target_id = row["thread_id"]
-    if not target_id:
-        raise ValueError("目标串尚未完成创建，请稍后再派工。")
-    clean_topic = state.normalize_text(topic, 120)
-    clean_prompt = state.label(prompt, 50000)
-    sync_block = sync_context_for_worker(target_id)
-    parts = [f"{state.DISPATCH_PREFIX}{clean_topic}"]
-    if sync_block:
-        parts.append(sync_block)
-    parts.append(clean_prompt)
-    parts.append("回复要求：开头先用 1–2 句写明核心结论或需用户决定的问题，再展开必要细节。")
-    parts.append(f"[← 返回协调者](codex://threads/{actor})")
-    formatted = "\n\n".join(parts)
-    busy = row["status"] in ("running", "queued", "pending", "preparing", "unconfirmed") or (row.get("queued_count") or 0) > 0
-    if busy or force_queue:
-        queued = native_queue.enqueue(actor, target_id, formatted, synced=True)
-        return {
-            "action": "queued", "threadId": target_id, "thread_id": target_id, "hostId": "local",
-            "display_name": row["display_name"], "topic": clean_topic, "formatted_prompt": formatted,
-            "queuedSubmissionId": queued["queuedSubmissionId"],
-            "clientUserMessageId": queued["clientUserMessageId"],
-            "status": "queued", "synced_context": bool(sync_block),
-        }
-    return {
-        "action": "send_direct", "threadId": target_id, "thread_id": target_id, "hostId": "local",
-        "display_name": row["display_name"], "topic": clean_topic, "formatted_prompt": formatted,
-        "synced_context": bool(sync_block),
-    }
+    uid = row["thread_id"]
+    clean_topic, clean_prompt = state.normalize_text(topic,120), state.label(prompt,50000)
+    with write_store() as db:
+        pid, members = _verified_members(db,actor)
+        if not uid or uid == actor or uid not in members or pid != context["project_id"]:
+            raise ValueError("只可向本项目参与协作的执行串派工。")
+        auth = tasks.active_turn(actor,authorization_turn_id)
+        if task_id is None:
+            task_id = str(uuid5(UUID(auth),json.dumps([pid,uid,clean_topic,clean_prompt],ensure_ascii=False)))
+        old = db.execute("SELECT * FROM v3_steps WHERE " + tasks.STEP,(pid,task_id,version,step_id)).fetchone()
+        if old and old["scope_hash"] is None:
+            raise ValueError("旧步骤未保留可核实的完整委托范围，请修订任务版本后再派工。")
+        if old and (old["target"] != uid or old["topic"] != clean_topic
+                    or old["scope_hash"] != tasks.digest(clean_prompt)
+                    or (condition and old["condition"] != condition)
+                    or (depends_on and sorted(depends_on) != json.loads(old["requires"]))):
+            raise ValueError("步骤与登记的委托范围不一致，请先修订。")
+        if old and old["actor"] != actor:
+            raise ValueError("协调者已经切换，需重新核对授权。")
+        if old:
+            tasks.current(db,pid,task_id,version)
+        step = old or tasks.register(db,pid,actor,auth,uid,task_id,step_id,version,clean_topic,
+                                     clean_prompt,depends_on,condition)
+        tasks.reconcile(db,pid,members,task_id=task_id)
+        tasks.reconcile(db,pid,members,target=uid)
+        busy = force_queue or not _idle(uid,row) or db.execute("""SELECT 1 FROM v3_attempts a
+            WHERE project_id=? AND target=? AND outcome IN ('prepared','unknown','queued','delivered')
+            AND NOT EXISTS(SELECT 1 FROM v3_events e WHERE e.attempt_id=a.attempt_id) LIMIT 1""",
+            (pid,uid)).fetchone()
+        sync, items = _sync_payload(db,pid,uid,decision_ids=decision_ids)
+        result = {"threadId":uid,"thread_id":uid,"hostId":"local","display_name":row["display_name"],
+                  "topic":clean_topic,"task_id":task_id,"version":version,"step_id":step_id}
+        attempt, previous = tasks.reserve(db,step,actor,auth,"queue" if busy else "direct",retry)
+        if not attempt:
+            if not previous:
+                return result | {"action":"pending","status":"pending","reason":"等待前置步骤交付达标"}
+            return result | {"action":"duplicate","attempt_id":previous["attempt_id"],
+                             "status":previous["outcome"],"queuedSubmissionId":previous["queue_id"]}
+        parts = [f"{state.DISPATCH_PREFIX}{clean_topic}", f"派工编号 {attempt}"]
+        if sync:
+            parts.append(sync)
+        parts.extend((clean_prompt,"回复开头简报结论或需要用户决定的问题。",
+                      f"[← 返回协调者](codex://threads/{actor})"))
+        formatted = "\n\n".join(parts)
+        client = str(uuid5(UUID(auth),uid+"\n"+formatted))
+        db.execute("""UPDATE v3_attempts SET client_id=?,prompt_hash=?,sync_items=? WHERE attempt_id=?""",
+                   (client,tasks.digest(formatted),json.dumps(items),attempt))
+        result.update(attempt_id=attempt,synced_context=bool(sync))
+    if not busy:
+        return result | {"action":"send_direct","formatted_prompt":formatted}
+    # Only a host-managed queue adapter may submit. The old CLI subprocess is not a 3.0 transport.
+    try:
+        with _read_store() as db:
+            check_submission(actor,attempt,db=db)
+        queued = native_queue.enqueue(actor,uid,formatted,synced=True,client_id=client)
+        if (not isinstance(queued,dict) or queued.get("clientUserMessageId") != client
+                or queued.get("threadId") != uid or not queued.get("queuedSubmissionId")):
+            raise ValueError("缺少与当前派工匹配的队列凭据。")
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        failed = getattr(error,"not_submitted",False)
+        with write_store() as db:
+            tasks.attempt_result(db,attempt,"failed" if failed else "unknown")
+        return result | {"action":"pending" if failed else "unknown","status":"failed" if failed else "unknown",
+                         "reason":"未提交，待派工" if failed else "入队结果待核对，请勿重发"}
+    with write_store() as db:
+        tasks.attempt_result(db,attempt,"queued",queue_id=queued["queuedSubmissionId"],client_id=client)
+    return result | {"action":"queued","clientUserMessageId":client,
+                     "queuedSubmissionId":queued["queuedSubmissionId"],"status":"queued",
+                     "formatted_prompt":parts[0]}
+
+
+def check_submission(actor, attempt_id, *, db=None):
+    if db is None:
+        with _read_store() as reader:
+            return check_submission(actor,attempt_id,db=reader)
+    pid, members = _verified_members(db,actor)
+    attempt = db.execute("SELECT * FROM v3_attempts WHERE project_id=? AND attempt_id=?",
+                         (pid,attempt_id)).fetchone()
+    if not attempt or attempt["actor"] != actor or attempt["outcome"] != "prepared" or attempt["target"] not in members:
+        raise ValueError("提交资格已失效。")
+    tasks.current(db,pid,attempt["task_id"],attempt["version"])
+    tasks.active_turn(actor,attempt["auth_turn"])
+    if attempt["kind"] == "direct" and not _idle(attempt["target"]):
+        raise ValueError("目标忙闲或排队状态已变化，不能直发。")
+    return {"thread_id":attempt["target"],"client_id":attempt["client_id"],"kind":attempt["kind"]}
 
 
 def _revise(db, project_id, kind, key, summary, now):
     db.execute("UPDATE projects SET rev=rev+1,updated=? WHERE project_id=?", (now,project_id))
     rev = db.execute("SELECT rev FROM projects WHERE project_id=?", (project_id,)).fetchone()["rev"]
     db.execute("INSERT INTO project_sync_log VALUES(?,?,?,?,?,?)", (project_id,rev,kind,key,summary,now))
+    db.execute("""INSERT OR REPLACE INTO v3_changes VALUES(?,?,?,?,?)""",
+               (project_id,kind.partition("_")[0],key,rev,summary))
     db.execute("DELETE FROM project_sync_log WHERE project_id=? AND rev<=?", (project_id,rev-MAX_SYNC_LOG))
 
 
@@ -739,7 +1031,18 @@ def manage_threads(actor, *, updates, panel=False, allow_switch=False):
         for item in updates:
             target = state.uuid_text(item["thread_id"])
             if target not in native:
-                raise ValueError("只能治理当前项目内未归档的本地主聊天。")
+                # Store candidate metadata only. Native unarchive still requires a host action.
+                candidate = _native(ids=[target]).get(target)
+                prior = _registered(db,target)
+                if (panel or owner != actor or not candidate or not candidate["archived"]
+                        or item.keys()-{"thread_id","alias","role_note","excluded"}
+                        or _project_id(candidate,_global_state()) != project_id
+                        or prior and prior["project_id"] != project_id):
+                    raise ValueError("只能治理当前项目内的本地主聊天。")
+                tasks.active_turn(actor)
+                old = prior or _defaults(project_id,target)
+                _manage_one(db,project_id,owner,{target:candidate},old,item,unstarted)
+                continue
             old = _registered(db, target) or _defaults(project_id, target)
             _manage_one(db, project_id, owner, native, old, item, unstarted)
             if item.get("set_coordinator") is True:
@@ -754,6 +1057,8 @@ def _manage_one(db, project_id, owner, native, old, item, unstarted):
     role = state.normalize_text(item["role_note"], MAX_ROLE_LEN, allow_empty=True) if "role_note" in item else old["role_note"]
     excluded = item.get("excluded", bool(old["excluded"]))
     switch = item.get("set_coordinator", False)
+    if switch and native[uid].get("creation_only"):
+        raise ValueError("当前仅能核实执行串的创建归属，需原生项目登记后才能切换协调者。")
     if type(excluded) is not bool or type(switch) is not bool:
         raise ValueError("协作与协调者选项必须为布尔值。")
     if excluded and (switch or owner == uid):
@@ -954,47 +1259,150 @@ STATUS_LABELS = {"waiting": "等你回复", "blocked": "受阻", "running": "进
                  "review": "已回复", "completed": "已完成", "ready": "未派工"}
 
 
+def _candidate_sources(db, pid):
+    saved = _global_state()
+    old = {row["thread_id"]:row for row in db.execute(
+        "SELECT * FROM project_threads WHERE project_id=? AND thread_id IS NOT NULL",(pid,))}
+    native = _native(ids=old,project_id=pid,saved=saved)
+    native.update(_created_members(db, saved, project_id=pid))
+    rows = {}
+    legacy_roles = "worker_roles" in _tables(db)
+    unknown = 0
+    for uid, item in native.items():
+        if not _main_thread(item):
+            continue
+        registered = old.get(uid) or _registered(db,uid)
+        if (_project_id(item,saved) != pid or
+                registered and registered["project_id"] != pid):
+            unknown += 1
+            continue
+        prior = registered or _defaults(pid,uid)
+        title = prior["alias"] or state.display_title(item,"")
+        role, summary = prior["role_note"], prior["summary"]
+        if not registered and legacy_roles:
+            legacy = db.execute("""SELECT role FROM worker_roles r JOIN migration_meta m
+                                ON m.key='director:'||r.director WHERE r.thread_id=? AND m.value=?
+                                ORDER BY r.updated DESC LIMIT 1""",(uid,pid)).fetchone()
+            role = legacy[0] if legacy else ""
+        fingerprint = tasks.digest(json.dumps([title,role,summary,prior["excluded"],item["archived"],
+                                                item.get("updated_at")],ensure_ascii=False))
+        rows[uid] = (fingerprint,int(item["archived"]),prior["excluded"],title,role,summary[:180])
+    return rows, unknown + len(old.keys()-native.keys())
+
+
+def migrate_candidates(actor, *, limit=50):
+    """One committed batch. Recompute missing IDs on resume so concurrent additions cannot be skipped."""
+    with write_store() as db:
+        pid, _ = _verified_members(db,actor)
+        sources, unknown = _candidate_sources(db,pid)
+        if actor not in sources:
+            raise ValueError("无法核验当前项目。")
+        sources.pop(actor)
+        before = dict(db.execute("SELECT thread_id,fingerprint FROM v3_candidates WHERE project_id=?",(pid,)))
+        changed = sorted(uid for uid,row in sources.items() if before.get(uid) != row[0])
+        batch = changed[:tasks.page_size(limit)]
+        for uid in batch:
+            fp,archived,excluded,title,role,summary = sources[uid]
+            if not summary and not role:
+                try:
+                    with state.readonly(state.home() / "thread_history_1.sqlite") as history:
+                        turn = state.latest_turn(history,uid)
+                    if turn:
+                        summary = state.reply_excerpt(turn["final_answer"]) or state.task_excerpt(turn["request"] or "")
+                except sqlite3.Error:
+                    pass
+            assessment = "role" if role else "review" if title or summary else "insufficient"
+            db.execute("""INSERT INTO v3_candidates VALUES(?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(project_id,thread_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+                       archived=excluded.archived,title=excluded.title,role=excluded.role,
+                       summary=excluded.summary,assessment=excluded.assessment""",
+                       (pid,uid,fp,archived,excluded,title,role,summary[:180],assessment))
+        remaining = len(changed)-len(batch)
+        if not remaining:
+            db.execute("INSERT OR IGNORE INTO migration_meta VALUES(?,?)",("v3:"+pid,"ready"))
+        return {"processed":len(batch),"remaining":remaining,"unknown":unknown,"total":len(sources)}
+
+
+def _initialize_candidates(actor):
+    result = migrate_candidates(actor)
+    # Live chats may continue changing during a large import. Do not stall this prompt.
+    batches = (result["remaining"]+49)//50
+    for _ in range(batches):
+        if not result["remaining"]:
+            break
+        result = migrate_candidates(actor)
+    return result
+
+
+def candidate_page(actor, *, query="", cursor="", limit=12, include_archived=True, include_excluded=True):
+    limit = tasks.page_size(limit)
+    migration = _initialize_candidates(actor)
+    with _read_store() as db:
+        pid, _ = _verified_members(db,actor)
+        sources, _ = _candidate_sources(db,pid)
+        query = state.normalize_text(query,240,allow_empty=True).casefold()
+        rows = []
+        for item in db.execute("SELECT * FROM v3_candidates WHERE project_id=? ORDER BY thread_id",(pid,)):
+            uid = item["thread_id"]
+            if uid == actor or uid not in sources or sources[uid][0] != item["fingerprint"]:
+                continue
+            excluded = bool(sources[uid][2])
+            if (item["archived"] and not include_archived) or (excluded and not include_excluded):
+                continue
+            searchable = [uid,item["title"].casefold(),item["role"].casefold(),item["summary"].casefold()]
+            if query and not any(query in part for part in searchable):
+                continue
+            rows.append({"thread_id":uid,"display_name":item["title"] or "未命名讨论串",
+                         "role_note":item["role"], "summary":item["summary"],
+                         "archived":bool(item["archived"]), "excluded":excluded,
+                         "was_excluded":bool(item["was_excluded"]), "assessment":item["assessment"]})
+    if query:
+        rows.sort(key=lambda r: (query not in (r["thread_id"],r["display_name"].casefold()),
+                                 query not in r["role_note"].casefold(),r["archived"] or r["excluded"]))
+    if cursor:
+        start = next((i+1 for i,r in enumerate(rows) if r["thread_id"] == cursor),None)
+        if start is None:
+            raise ValueError("候选名单已变化，请从头查询。")
+        rows = rows[start:]
+    return {"threads":rows[:limit], "has_more":len(rows)>limit,
+            "next_cursor":rows[limit-1]["thread_id"] if len(rows)>limit else None,
+            "unknown":migration["unknown"]}
+
+
 def coordinator_roster_hint(actor):
-    result = get_context(actor)
-    if result["current_role"] != "coordinator":
+    context = resolve_hook_context(actor)
+    if not context or context["current_role"] != "coordinator":
         return ""
-    lines = []
-    if result["brief"]:
-        brief = " ".join(result["brief"].split())
-        lines.append(f"项目目标：{brief if len(brief) <= 180 else brief[:179] + '…'}")
-    lines.append("当前项目协作线程：")
-    workers = [row for row in result["threads"] if not row["excluded"] and not row["is_coordinator"]]
-    for row in workers[:15]:
-        name = " ".join(row["display_name"].split())
-        uid = row["thread_id"] or "正式 ID 待定"
-        line = f"- {name} [{STATUS_LABELS.get(row['status'], '状态待确认')}] ({uid})：分工={row['role_note'] or '未记分工'}"
-        recent = row["latest_assignment"] or row["summary"]
-        if recent:
-            excerpt = " ".join(recent.split())
-            line += f" | 最近={excerpt if len(excerpt) <= 40 else excerpt[:39] + '…'}"
-        lines.append(line)
-    if len(workers) > 15:
-        lines.append(f"…另有 {len(workers) - 15} 个协作线程（完整列表见 project_list_threads）")
-    decisions = result["decisions"]
-    if decisions:
-        lines.append(f"当前生效决定（{len(decisions)} 条）：")
-        for item in decisions[:8]:
-            text = " ".join(item["content"].split())
-            lines.append(f"- [{item['id']}] {text if len(text) <= 80 else text[:79] + '…'}")
-        if len(decisions) > 8:
-            lines.append("…（完整决定列表见 project_get_context）")
-    collisions = result.get("collisions") or []
-    if collisions:
-        lines.append("【文件撞车预警】以下文件近期被多个活跃执行串修改，派工时请错开修改边界或安排排队：")
-        for col in collisions[:3]:
-            involved = " / ".join(t["display_name"] for t in col["threads"])
-            lines.append(f"- {col['path']}（{involved}）")
-    audit_items = [item for item in (result.get("audit") or {}).get("items", []) if item["kind"] != "collision"]
-    if audit_items:
-        lines.append("项目自检提醒：")
-        for item in audit_items[:3]:
-            lines.append(f"- {item['text']}")
-    return "\n".join(lines)
+    pid = context["project_id"]
+    with _read_store() as db:
+        first = not db.execute("SELECT 1 FROM migration_meta WHERE key=?",("v3:"+pid,)).fetchone()
+    if first and _valid_project(pid):
+        summary = _initialize_candidates(actor)
+        return (f"首次整理：本项目 {summary['total']} 个旧串，另有 {summary['unknown']} 条归属待核对。"
+                "用 project_list_threads(include_archived=true,include_excluded=true) 分页评估，"
+                "保留已有分工，补缺后再按价值恢复协作。归档候选待实际派工才按授权恢复。")
+    return f"项目资料版本 {context['rev']}。按点名或职责用 project_list_threads(query=关键词) 选串。"
+
+
+def decision_page(actor, *, after=0, limit=10):
+    limit = tasks.page_size(limit)
+    with _read_store() as db:
+        project = _actor_project(db,actor)
+        pid, rev = project["project_id"], project["rev"]
+        if type(after) is not int or after < 0 or after > rev:
+            raise ValueError("项目版本无效。")
+        own = _registered(db,actor)
+        if own and own["excluded"]:
+            raise ValueError("当前聊天已移出协作。")
+        start = db.execute("SELECT min(rev) FROM project_sync_log WHERE project_id=?",(pid,)).fetchone()[0]
+        if after < rev and (not start or after+1 < start):
+            return {"reset":True,"rev":rev,"decisions":[dict(r) for r in _decisions(db,pid)],
+                    "next_cursor":rev,"has_more":False}
+        rows = db.execute("""SELECT rev,kind,item_key AS id,summary FROM project_sync_log
+                           WHERE project_id=? AND rev>? AND kind IN ('decision','decision_delete')
+                           ORDER BY rev LIMIT ?""",(pid,after,limit+1)).fetchall()
+        return {"reset":False,"rev":rev,"decisions":[dict(r) for r in rows[:limit]],
+                "next_cursor":rows[limit-1]["rev"] if len(rows)>limit else rev,"has_more":len(rows)>limit}
 
 
 def _seen_rev(db, project_id, actor):
@@ -1003,80 +1411,68 @@ def _seen_rev(db, project_id, actor):
     return row["seen_rev"] if row else 0
 
 
-def _full_context(db, project_id, actor):
-    project = db.execute("SELECT brief FROM projects WHERE project_id=?", (project_id,)).fetchone()
-    rows, native = _members(db, project_id)
-    own = next((row["role_note"] for row in rows if row["thread_id"] == actor and row["role_note"]), None)
-    lines = [f"本串分工：{own}"] if own else []
-    if project["brief"]:
-        lines.append(f"项目背景：{project['brief']}")
-    lines.extend(f"已确认决定 [{row['id']}]：{row['content']}" for row in _decisions(db,project_id))
-    for row in rows:
-        uid = row["thread_id"]
-        if uid == actor or uid not in native or row["excluded"] or not row["role_note"]:
-            continue
-        title = row["alias"] or state.display_title(native[uid], "未命名讨论串")
-        lines.append(f"{title}：{row['role_note']}")
-    return lines
+def _sync_payload(db, pid, uid, *, decision_ids=None):
+    project = db.execute("SELECT rev,brief FROM projects WHERE project_id=?",(pid,)).fetchone()
+    rev = project["rev"]
+    if not rev:
+        return "", []
+    if decision_ids is not None and not isinstance(decision_ids,(list,tuple)):
+        raise ValueError("相关决定需提供标识列表。")
+    selected = None if decision_ids is None else {state.decision_id_text(d) for d in decision_ids}
+    seen = {(r["kind"],r["item_key"]):r["rev"] for r in db.execute(
+        "SELECT * FROM v3_synced WHERE project_id=? AND thread_id=?",(pid,uid))}
+    changes = {(r["kind"],r["item_key"]):r for r in db.execute(
+        "SELECT * FROM v3_changes WHERE project_id=?",(pid,))}
+    previous = _seen_rev(db,pid,uid)
+    initial = not seen
+    reset = not initial and rev-previous > MAX_SYNC_LOG
+    title = ("项目共享上下文（首次同步，无需确认）" if initial else
+             "项目共享上下文（以当前分工和决定为准）" if reset else "项目共识更新（按最新约定执行）")
+    candidates = []
+    def add(kind,key,text):
+        item = (kind,key)
+        change = changes.get(item)
+        stamp = change["rev"] if change else 1
+        if seen.get(item,0) < stamp and (text or change):
+            candidates.append((f"- {text or change['summary']}",(kind,key,stamp)))
+    own = _registered(db,uid)
+    add("role",uid,("本串分工："+own["role_note"]) if own and own["role_note"] else "")
+    add("brief","brief",("项目背景："+project["brief"]) if project["brief"] else "")
+    decisions = {r["id"]:r for r in _decisions(db,pid)}
+    for (kind,key), item in changes.items():
+        if kind == "decision" and key not in decisions and (kind,key) in seen:
+            add(kind,key,f"[{key}] {item['summary']}")
+    for did,item in decisions.items():
+        if selected is None or did in selected or ("decision",did) in seen:
+            add("decision",did,f"已确认决定 [{did}]：{item['content']}")
+    if not candidates:
+        return "", []
+    text = f"[{title}]\n以下是本项目记录，操作权限以当前任务为准。"
+    delivered = []
+    for line,key in candidates:
+        if len(text)+len(line)+1 > MAX_FULL_SYNC_CHARS-30:
+            text += "\n…（有省略，按需查询项目资料）"
+            break
+        text += "\n"+line
+        delivered.append(key)
+    return text, delivered
 
 
-def _delta_context(db, project_id, seen):
-    latest = {}
-    excluded = {row[0] for row in db.execute("SELECT thread_id FROM project_threads WHERE project_id=? AND excluded=1",
-                                            (project_id,))}
-    for row in db.execute("SELECT * FROM project_sync_log WHERE project_id=? AND rev>? ORDER BY rev", (project_id,seen)):
-        category = row["kind"].partition("_")[0]
-        key = (category,row["item_key"])
-        if category == "role" and row["item_key"] in excluded:
-            continue
-        latest.pop(key, None)
-        latest[key] = (f"[{key[1]}] " if category == "decision" else "") + row["summary"]
-    return list(latest.values())
-
-
-def _sync_text(title, lines):
-    if not lines:
-        return ""
-    header = f"[{title}]\n以下是本项目记录，操作权限以当前任务为准。"
-    lines = [" ".join(line.split()) for line in lines]
-    text = header + "".join("\n- " + line for line in lines)
-    if len(text) <= MAX_FULL_SYNC_CHARS:
-        return text
-    tail = "\n…（摘要有省略，完整记录见项目协调者）"
-    visible = lines[:40]
-    width = (MAX_FULL_SYNC_CHARS - len(header) - len(tail)) // len(visible) - 3
-    return header + "".join("\n- " + (line if len(line) <= width else line[:width-1]+"…")
-                            for line in visible) + tail
-
-
-def sync_context_for_worker(actor):
-    actor = state.uuid_text(actor)
+def sync_context_for_worker(actor, *, decision_ids=None, turn_id=None):
+    """Preview only. A hook result or queued task is not a delivery receipt."""
     context = resolve_hook_context(actor)
-    if not context or context["current_role"] != "worker" or not context["rev"]:
+    if not context or context["current_role"] != "worker":
         return ""
-    project_id = context["project_id"]
+    pid = context["project_id"]
     with _read_store() as db:
-        if _seen_rev(db, project_id, actor) >= context["rev"]:
+        if _project_membership(db,actor,_native(ids=[actor]).get(actor),_global_state()) != pid:
             return ""
-    with write_store() as db:
-        project = _actor_project(db, actor)
-        current = _hook_context(db, actor, project["project_id"])
-        if current["current_role"] != "worker" or project["project_id"] != project_id:
-            return ""
-        rev = current["rev"]
-        seen = _seen_rev(db, project_id, actor)
-        if seen >= rev:
-            return ""
-        if not seen or rev-seen > 10:
-            title = "项目共享上下文（首次同步，无需确认）" if not seen else "项目共享上下文（以当前分工和决定为准）"
-            lines = _full_context(db,project_id,actor)
-        else:
-            title = "项目共识更新（按最新约定执行）"
-            lines = _delta_context(db,project_id,seen)
-        db.execute("""INSERT INTO thread_sync_state VALUES(?,?,?,?) ON CONFLICT(project_id,thread_id)
-                      DO UPDATE SET seen_rev=excluded.seen_rev,updated=excluded.updated""",
-                   (project_id,actor,rev,time.time()))
-    return _sync_text(title, lines)
+        if turn_id:
+            row = db.execute("""SELECT 1 FROM v3_attempts WHERE project_id=? AND target=? AND worker_turn=?""",
+                             (pid,actor,turn_id)).fetchone()
+            if row:
+                return ""
+        return _sync_payload(db,pid,actor,decision_ids=decision_ids)[0]
 
 
 def request_organize(actor):
@@ -1346,83 +1742,224 @@ def project_health_audit(threads, collisions, *, now=None, stale_hours=48):
     return {"count": len(capped), "items": capped}
 
 
-def coordinator_delta_brief(actor, *, consume=True):
-    """Return newly completed/blocked worker deliveries since the coordinator's last seen watermark."""
-    ctx = get_context(actor)
-    if not ctx.get("paired") or ctx.get("current_role") != "coordinator":
-        return ""
-    project_id = ctx["project_id"]
-    key = f"coord_seen:{project_id}"
-    with _read_store() as db:
-        row = db.execute("SELECT value FROM migration_meta WHERE key=?", (key,)).fetchone()
-    seen = {}
-    if row:
-        try:
-            parsed = json.loads(row["value"] if hasattr(row, "keys") else row[0])
-            if isinstance(parsed, dict):
-                seen = parsed
-        except (TypeError, ValueError):
-            seen = {}
-    candidates = [
-        t for t in ctx.get("threads", [])
-        if t.get("thread_id")
-        and not t.get("excluded")
-        and not t.get("is_coordinator")
-        and t.get("status") in ("review", "waiting", "blocked")
-    ]
-    if not candidates:
-        return ""
-    candidates.sort(key=lambda t: str(t.get("updated_at") or ""), reverse=True)
-    turns = {}
+def _legacy_events(db, pid, rows):
+    # A v2 thread may have a real delivery without a v3 dispatch ID. Never bind it to a planned step.
+    prior = db.execute("SELECT value FROM migration_meta WHERE key=?",("coord_seen:"+pid,)).fetchone()
+    seen = json.loads(prior[0]) if prior else {}
+    tracked = {r[0] for r in db.execute("SELECT DISTINCT target FROM v3_attempts WHERE project_id=?",(pid,))}
     try:
         with state.readonly(state.home() / "thread_history_1.sqlite") as history:
-            for t in candidates:
-                uid = t["thread_id"]
-                turns[uid] = state.latest_turn(history, uid)
+            for row in rows:
+                uid = row["thread_id"]
+                if (not uid or uid in tracked or row["excluded"] or row["is_coordinator"]
+                        or row["status"] not in ("review","waiting","blocked")):
+                    continue
+                turn = state.latest_turn(history,uid)
+                if not turn or not turn["completed_at"]:
+                    continue
+                tid = turn["turn_id"]
+                if seen.get(uid,{}).get("turn_id") == tid:
+                    continue
+                status = {"review":"accepted","blocked":"failed","waiting":"waiting"}[row["status"]]
+                if status == "accepted" and not turn["delivered"]:
+                    continue
+                db.execute("""INSERT OR IGNORE INTO v3_events(project_id,thread_id,turn_id,kind,summary,
+                           verdict,evidence,created) VALUES(?,?,?,'final',?,?,?,?)""",
+                           (pid,uid,tid,row["summary"][:180],status,tid,time.time()))
     except sqlite3.Error:
-        pass
-    changed = []
-    updated_seen = dict(seen)
-    for t in candidates:
-        uid = t["thread_id"]
-        turn = turns.get(uid)
-        turn_id = (turn["turn_id"] if turn else None) or t.get("status_turn_id") or t.get("turn_id") or ""
-        if not turn_id:
-            continue
-        status = t["status"]
-        prev = seen.get(uid) or {}
-        if prev.get("turn_id") != turn_id or prev.get("status") != status:
-            changed.append((t, turn, turn_id, status))
-        updated_seen[uid] = {"turn_id": turn_id, "status": status}
-    if consume and updated_seen != seen:
-        with write_store() as db:
-            db.execute("INSERT OR REPLACE INTO migration_meta VALUES(?,?)",
-                       (key, json.dumps(updated_seen, ensure_ascii=False)))
-    if not changed:
+        return
+
+
+def record_worker_stop(actor, turn_id):
+    """Only inspect a bound host turn. The next prompt retries if history is not committed yet."""
+    turn_id = state.uuid_text(turn_id)
+    context = resolve_hook_context(actor)
+    if not context or context["current_role"] != "worker":
+        return False
+    with write_store() as db:
+        pid = _actor_project(db,actor)["project_id"]
+        rows, native = _members(db,pid)
+        members = native.keys() - {r["thread_id"] for r in rows if r["excluded"]}
+        if actor not in members or context["coordinator_id"] not in members:
+            return False
+        tasks.reconcile(db,pid,members,target=actor)
+        return bool(db.execute("SELECT 1 FROM v3_events WHERE project_id=? AND thread_id=? AND turn_id=?",
+                               (pid,actor,turn_id)).fetchone())
+
+
+def _event_rows(db, pid, members, after, channel):
+    for row in db.execute("""SELECT e.seq AS event_id,e.thread_id,e.turn_id,e.attempt_id,e.summary,
+                      e.verdict,e.evidence,a.task_id,a.version,a.step_id,s.condition,s.topic
+               FROM v3_events e LEFT JOIN v3_attempts a ON e.attempt_id=a.attempt_id
+               LEFT JOIN v3_steps s ON (a.project_id,a.task_id,a.version,a.step_id)=
+                                      (s.project_id,s.task_id,s.version,s.step_id)
+               LEFT JOIN v3_tasks t ON a.project_id=t.project_id AND a.task_id=t.task_id
+               WHERE e.project_id=? AND e.seq>? AND (a.attempt_id IS NULL OR
+                      (a.version=t.version AND t.cancelled=0))
+               AND NOT EXISTS (SELECT 1 FROM v3_feedback f WHERE f.event_id=e.seq AND
+                      (f.channel=? OR (?='report' AND f.channel='direct')))
+               ORDER BY e.seq""",(pid,after,channel,channel)):
+        if row["thread_id"] in members:
+            yield dict(row) | {"url":"codex://threads/"+row["thread_id"]}
+
+
+def delivery_page(actor, *, after=0, limit=5, channel="report"):
+    if type(after) is not int or after < 0 or channel not in ("report","native","direct","review"):
+        raise ValueError("交付游标或渠道无效。")
+    limit = tasks.page_size(limit)
+    context = resolve_hook_context(actor)
+    if not context or context["current_role"] != "coordinator":
+        raise ValueError("只能由协调者处理交付。")
+    pid = context["project_id"]
+    rows, _, _ = _board(pid,actor,refresh=False)
+    with write_store() as db:
+        project, registered, native, _ = _require_writer(db,actor)
+        if pid != project["project_id"]:
+            raise ValueError("项目归属已改变。")
+        members = native.keys() - {r["thread_id"] for r in registered if r["excluded"]}
+        tasks.reconcile(db,pid,members)
+        _legacy_events(db,pid,[r for r in rows if r["thread_id"] in members])
+        result = []
+        for event in _event_rows(db,pid,members,after,channel):
+            result.append(event)
+            if len(result) > limit:
+                break
+        ready = [dict(task_id=s["task_id"],version=s["version"],step_id=s["step_id"],
+                      target=s["target"],topic=s["topic"],scope=s["scope"])
+                 for s in tasks.steps(db,pid,ready_only=True) if s["target"] in members and s["actor"] == actor]
+    return {"events":result[:limit],"has_more":len(result)>limit,
+            "next_cursor":result[limit-1]["event_id"] if len(result)>limit else
+                          (result[-1]["event_id"] if result else after),
+            "ready":ready[:limit],"more_ready":len(ready)>limit}
+
+
+def _event(db, actor, event_id):
+    pid, members = _verified_members(db,actor)
+    event = db.execute("""SELECT e.*,a.task_id,a.version,a.step_id FROM v3_events e
+                       LEFT JOIN v3_attempts a ON e.attempt_id=a.attempt_id
+                       WHERE e.seq=? AND e.project_id=?""",(event_id,pid)).fetchone()
+    if not event or event["thread_id"] not in members:
+        raise ValueError("当前项目中没有可用的交付。")
+    if event["attempt_id"]:
+        tasks.current(db,pid,event["task_id"],event["version"])
+    return event
+
+
+def review_delivery(actor, *, event_id, version, accepted, evidence, needs_user=False):
+    if type(accepted) is not bool or type(needs_user) is not bool or (accepted and needs_user):
+        raise ValueError("交付判断不明确。")
+    verdict = "accepted" if accepted else "waiting" if needs_user else "rejected"
+    evidence = state.label(evidence,2000)
+    with write_store() as db:
+        event = _event(db,actor,event_id)
+        auth = tasks.active_turn(actor)
+        if not event["attempt_id"] or event["version"] != version or event["verdict"] == "failed":
+            raise ValueError("交付与当前步骤版本不匹配。")
+        last = tasks.latest_attempt(db,event)
+        if last["attempt_id"] != event["attempt_id"]:
+            raise ValueError("已有更新的派工尝试。")
+        if event["verdict"] == "accepted" and not accepted and db.execute(
+                "SELECT 1 FROM v3_feedback WHERE event_id=? AND channel='review'",(event_id,)).fetchone():
+            raise ValueError("已验收的步骤需通过修订任务变更。")
+        if event["verdict"] != verdict:
+            db.execute("UPDATE v3_events SET verdict=?,evidence=? WHERE seq=?",(verdict,evidence,event_id))
+            db.execute("DELETE FROM v3_feedback WHERE event_id=? AND channel='report'",(event_id,))
+            db.execute("DELETE FROM v3_reports WHERE event_id=? AND turn_id<>?",(event_id,auth))
+        db.execute("INSERT OR REPLACE INTO v3_feedback VALUES(?,'review',?,?)",(event_id,auth,time.time()))
+        return {"event_id":event_id,"verdict":verdict,"task_id":event["task_id"],"step_id":event["step_id"],
+                "version":version}
+
+
+def _confirmed_report(db, history, actor, turn_id, event):
+    answer = history.execute("""SELECT json_extract(i.item_json,'$.text') AS reply FROM thread_turns t
+        JOIN thread_items i ON t.thread_id=i.thread_id AND t.turn_id=i.turn_id AND t.final_agent_item_id=i.item_id
+        WHERE t.thread_id=? AND t.turn_id=? AND t.status='completed' AND t.completed_at IS NOT NULL
+        AND i.item_type='agentMessage' AND json_extract(i.item_json,'$.phase')='final_answer'""",
+        (actor,turn_id)).fetchone()
+    if not answer or not answer[0]:
+        return False
+    if "codex://threads/"+event["thread_id"] not in answer[0] or event["summary"][:30] not in answer[0]:
+        return False
+    recorded = db.execute("INSERT OR IGNORE INTO v3_feedback VALUES(?,'report',?,?)",
+                          (event["seq"],turn_id,time.time()))
+    return bool(recorded.rowcount)
+
+
+def acknowledge_delivery(actor, *, event_id, channel="report", turn_id=None):
+    """No synthetic direct/native receipt. A report must match the specific offered and delivered turn."""
+    if channel != "report" or not turn_id:
+        return False
+    with write_store() as db:
+        event = _event(db,actor,event_id)
+        if not db.execute("SELECT 1 FROM v3_reports WHERE actor=? AND turn_id=? AND event_id=?",
+                          (actor,turn_id,event_id)).fetchone():
+            return False
+        with state.readonly(state.home() / "thread_history_1.sqlite") as history:
+            return _confirmed_report(db,history,actor,turn_id,event)
+
+
+def confirm_reports(actor, turn_id=None):
+    """A Stop callback can precede host commit. Recheck pending report offers on the next prompt."""
+    with write_store() as db:
+        project, registered, native, _ = _require_writer(db,actor)
+        excluded = {r["thread_id"] for r in registered if r["excluded"]}
+        offers = db.execute("""SELECT r.turn_id AS report_turn,e.* FROM v3_reports r
+                     JOIN v3_events e ON e.seq=r.event_id WHERE r.actor=? AND r.project_id=?
+                     AND (? IS NULL OR r.turn_id=?)""",(actor,project["project_id"],turn_id,turn_id)).fetchall()
+        if not offers:
+            return 0
+        count = 0
+        with state.readonly(state.home() / "thread_history_1.sqlite") as history:
+            for event in offers:
+                if event["thread_id"] in native and event["thread_id"] not in excluded:
+                    if _confirmed_report(db,history,actor,event["report_turn"],event):
+                        count += 1
+                        db.execute("DELETE FROM v3_reports WHERE event_id=?",(event["seq"],))
+        return count
+
+
+def coordinator_delta_brief(actor, *, consume=False, turn_id=None):
+    """Prepare a bounded report. The compatibility consume flag never acknowledges a page."""
+    context = resolve_hook_context(actor)
+    if not context or context["current_role"] != "coordinator":
         return ""
-    top_changed = changed[:5]
-    turn_map = {t["thread_id"]: tid for t, _turn, tid, _status in top_changed}
-    file_map = _recent_file_changes(list(turn_map.keys()), turn_ids=turn_map)
-    all_paths = [p for files in file_map.values() for p in files]
-    short_map = _short_display_paths(all_paths)
-    lines = ["【新交卷与状态变化（自上次发言后）】"]
-    for t, turn, _tid, status in top_changed:
-        uid = t["thread_id"]
-        raw_answer = turn["final_answer"] if turn and turn["final_answer"] else ""
-        excerpt = state.reply_excerpt(raw_answer) or t.get("summary") or "已完成本轮回复"
-        excerpt = " ".join(excerpt.split())
-        if len(excerpt) > 120:
-            excerpt = excerpt[:119] + "…"
-        files = sorted(
-            file_map.get(uid, {}).items(),
-            key=lambda kv: kv[1]["latest_ms"],
-            reverse=True,
-        )[:5]
-        file_text = ""
-        if files:
-            names = "、".join(short_map.get(p, p) for p, _ in files)
-            file_text = f"（改动文件：{names}）"
-        label = STATUS_LABELS.get(status, status)
-        lines.append(f"- {t['display_name']} [{label}]：{excerpt}{file_text}")
-    lines.append("提示：对已达标的交卷请直接核对结论、将新拍板静默写入共享记忆、标为已完成，并视跨串依赖顺手接力给下游线程。")
+    confirm_reports(actor)
+    page = delivery_page(actor)
+    events = page["events"]
+    if not events and not page["ready"]:
+        return ""
+    report_turn = turn_id
+    if not report_turn and events:
+        try:
+            report_turn = tasks.active_turn(actor)
+        except ValueError:
+            pass
+    if report_turn and events:
+        state.uuid_text(report_turn)
+        with write_store() as db:
+            project, _, _, _ = _require_writer(db,actor)
+            if project["project_id"] != context["project_id"]:
+                return ""
+            db.executemany("INSERT OR IGNORE INTO v3_reports VALUES(?,?,?,?)",
+                           [(project["project_id"],actor,report_turn,e["event_id"]) for e in events])
+    lines = []
+    if events:
+        lines.append("【新交卷与状态变化（自上次发言后）】核对后简报，保留各摘要前30字和原串链接。")
+        turn_map = {e["thread_id"]:e["turn_id"] for e in events}
+        files = _recent_file_changes(list(turn_map),turn_ids=turn_map)
+        short = _short_display_paths([path for group in files.values() for path in group])
+        for event in events:
+            uid = event["thread_id"]
+            paths = "、".join(short.get(p,p) for p in list(files.get(uid,{}))[:3])
+            ref = f"交付 {event['event_id']}"
+            if event["version"]:
+                ref += f" v{event['version']} {event['topic']}"
+            lines.append(f"- [{ref}]({event['url']}) {event['verdict']} {event['summary'][:120]} {paths}".strip())
+            if event["verdict"] == "check":
+                lines.append(f"按条件核对后用 project_task(review) 登记证据：{event['condition'][:200]}")
+        if page["has_more"]:
+            lines.append(f"还有交付，project_task(deliveries,after={page['next_cursor']}) 续取。")
+    for step in page["ready"]:
+        lines.append("待接力，先查本轮是否取消或改口，再按原委托用 project_dispatch 提交：" +
+                     json.dumps(step,ensure_ascii=False,separators=(",",":")))
     return "\n".join(lines)

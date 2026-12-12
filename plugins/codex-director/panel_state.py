@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 from uuid import UUID
 from xml.sax.saxutils import unescape
@@ -31,7 +32,33 @@ def home():
 
 
 def panel_db():
-    return home() / "codex-director" / "panel.sqlite3"
+    return home() / "codex-director" / "panel-v3.sqlite3"
+
+
+def import_v2_database():
+    """Publish one consistent snapshot. A competing initializer keeps its own winner."""
+    dest = panel_db()
+    source = dest.with_name("panel.sqlite3")
+    if dest.exists():
+        return "v3"
+    if not source.exists():
+        return "fresh"
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode) or (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError("旧版面板数据库路径必须指向普通文件。")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+        stage = Path(directory) / dest.name
+        with readonly(source) as old, closing(sqlite3.connect(stage)) as new:
+            old.backup(new)
+        stage.chmod(0o600)
+        try:
+            if sys.platform == "win32":
+                stage.rename(dest)  # Windows rename fails if another writer published first.
+            else:
+                os.link(stage, dest)
+        except FileExistsError:
+            return "v3"
+    return "copied_v2"
 
 
 def readonly(path):
@@ -40,10 +67,31 @@ def readonly(path):
     return closing(conn)
 
 
+def host_capabilities():
+    """Check the private read adapters independently. This does not establish permission to send."""
+    schemas = {
+        "threads": ("state_5.sqlite", {"threads": {"id", "archived", "source"}}),
+        "history": ("thread_history_1.sqlite", {
+            "thread_turns": {"thread_id", "turn_id", "rollout_ordinal", "status", "started_at", "completed_at", "final_agent_item_id"},
+            "thread_items": {"thread_id", "turn_id", "item_id", "item_type", "item_json", "rollout_ordinal"}}),
+        "queue_depth": ("queue_1.sqlite", {"queued_items": {"thread_id"}}),
+    }
+    available = {}
+    for name, (filename, tables) in schemas.items():
+        try:
+            with readonly(home() / filename) as db:
+                available[name] = all(fields <= {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                                      for table, fields in tables.items())
+        except sqlite3.Error:
+            available[name] = False
+    return available
+
+
 @contextmanager
 def write_database():
     path = panel_db()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    import_v2_database()
     if sys.platform == "win32":
         # O_NOFOLLOW is unavailable on Windows. Create exclusively or check the existing file.
         try:
@@ -112,13 +160,23 @@ def label(value, limit=2500):
     return value.strip()
 
 
+def is_main_thread(row):
+    if not row:
+        return False
+    fields = row.keys()
+    if "attached_thread_parent_id" in fields and row["attached_thread_parent_id"]:
+        return False
+    kind = row["thread_source"] if "thread_source" in fields else None
+    return kind in ("agent_created_thread", "user", "chatgpt_handoff") or (
+        kind is None and "source" in fields and row["source"] == "vscode")
+
+
 def local_thread(thread, *, worker=False):
     with readonly(home() / "state_5.sqlite") as db:
         row = db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
-    if not row or not (row["thread_source"] in ("agent_created_thread", "user", "chatgpt_handoff")
-                       or (row["thread_source"] is None and row["source"] == "vscode")):
+    if not is_main_thread(row) or "archived" not in row.keys() or row["archived"] not in (0, 1):
         raise ValueError("本机尚未找到对应的独立 Codex 聊天。")
-    if worker and row["thread_source"] != "agent_created_thread":
+    if worker and ("thread_source" not in row.keys() or row["thread_source"] != "agent_created_thread"):
         raise ValueError("该聊天不是 Codex 创建的执行串。请使用本次派工实际返回的 ID。")
     return row
 
@@ -137,34 +195,49 @@ def display_title(native, fallback):
     return name if isinstance(name, str) and name.strip() else fallback
 
 
-def native_threads(ids):
+def native_threads(ids, *, project_id=None, saved=None):
     # On current Codex, name is the sidebar label and title often contains the first prompt.
+    ids = set(ids)
+    if project_id is not None:
+        from project_store import _global_state, _mapping, _project_id, _valid_project
+        if not _valid_project(project_id):
+            return {}
+        saved = _global_state() if saved is None else saved
+        assignments = _mapping(saved, "thread-project-assignments")
+        ids.update(uid for uid in assignments if _project_id({"id": uid}, saved) == project_id)
     try:
         with readonly(home() / "state_5.sqlite") as db:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(threads)")}
-            fields = ["id", "archived", "archived_at"]
-            if "rollout_path" in columns:
-                fields.append("rollout_path")
-            if "name" in columns:
-                fields.append("name")
-            else:
-                fields.extend(key for key in ("title", "first_user_message") if key in columns)
-            rows = db.execute("SELECT " + ",".join(fields) + """ FROM threads
-                WHERE id IN (SELECT value FROM json_each(?))""", (json.dumps(ids),))
-            return {row["id"]: row for row in rows}
+            if not {"id", "archived"} <= columns:
+                return {}
+            fields = ["id", "archived", "archived_at" if "archived_at" in columns else "NULL AS archived_at"]
+            fields.extend(key for key in ("project_id", "created_at", "updated_at", "thread_source", "source",
+                          "attached_thread_parent_id", "name", "title", "first_user_message", "rollout_path")
+                          if key in columns)
+            query = "SELECT " + ",".join(fields) + " FROM threads WHERE id IN (SELECT value FROM json_each(?))"
+            args = [json.dumps(list(ids))]
+            if project_id and "project_id" in columns:
+                query += " OR project_id=?"
+                args.append(project_id)
+            result = {}
+            for row in db.execute(query, args):
+                if row["archived"] not in (0, 1) or not is_main_thread(row):
+                    continue
+                item = dict(row)
+                if project_id is not None and _project_id(item, saved) != project_id:
+                    continue
+                result[item["id"]] = item
+            return result
     except sqlite3.Error:
         return {}
 
 
 def latest_turn(db, thread):
     return db.execute("""SELECT t.turn_id,t.status,t.started_at,t.completed_at,
-            EXISTS(SELECT 1 FROM thread_items i
-                   WHERE i.thread_id=t.thread_id AND i.turn_id=t.turn_id
-                     AND i.item_id=t.final_agent_item_id AND i.item_type='agentMessage'
-                     AND json_extract(i.item_json,'$.phase')='final_answer') AS delivered,
-            (SELECT substr(json_extract(i.item_json,'$.text'),1,1024) FROM thread_items i
-             WHERE i.thread_id=t.thread_id AND i.turn_id=t.turn_id AND i.item_id=t.final_agent_item_id
-               AND i.item_type='agentMessage' AND json_extract(i.item_json,'$.phase')='final_answer') AS final_answer,
+            (t.status='completed' AND t.completed_at IS NOT NULL
+             AND json_type(f.item_json,'$.text')='text'
+             AND length(trim(json_extract(f.item_json,'$.text'),char(9,10,11,12,13,32)))>0) AS delivered,
+            substr(json_extract(f.item_json,'$.text'),1,1024) AS final_answer,
             (SELECT p.started_at FROM thread_turns p
              WHERE p.thread_id=t.thread_id AND p.started_at IS NOT NULL AND p.rollout_ordinal<t.rollout_ordinal
              ORDER BY p.rollout_ordinal DESC LIMIT 1) AS previous_start,
@@ -176,7 +249,10 @@ def latest_turn(db, thread):
                      AND json_extract(i.item_json,'$.name') IN ('create_thread','send_message_to_thread')
                      AND json_extract(i.item_json,'$.output') LIKE '<codex_delegation>%'))
              ORDER BY i.rollout_ordinal LIMIT 1) AS request
-        FROM thread_turns t WHERE t.thread_id=? AND t.started_at IS NOT NULL
+        FROM thread_turns t LEFT JOIN thread_items f ON f.thread_id=t.thread_id AND f.turn_id=t.turn_id
+          AND f.item_id=t.final_agent_item_id AND f.item_type='agentMessage'
+          AND json_extract(f.item_json,'$.phase')='final_answer'
+        WHERE t.thread_id=? AND t.started_at IS NOT NULL
         ORDER BY t.rollout_ordinal DESC LIMIT 1""", (thread,)).fetchone()
 
 
@@ -305,8 +381,9 @@ def dispatch_receipts(db, actor, tool, turn_id=None):
 
 def queued_turn(history, target, client_id):
     return history.execute("""SELECT t.turn_id,t.status,t.completed_at,i.created_at_ms,
-            (f.item_type='agentMessage' AND json_extract(f.item_json,'$.phase')='final_answer'
-             AND length(trim(json_extract(f.item_json,'$.text')))>0) AS delivered
+            (t.status='completed' AND t.completed_at IS NOT NULL AND f.item_type='agentMessage'
+             AND json_extract(f.item_json,'$.phase')='final_answer' AND json_type(f.item_json,'$.text')='text'
+             AND length(trim(json_extract(f.item_json,'$.text'),char(9,10,11,12,13,32)))>0) AS delivered
         FROM thread_items i JOIN thread_turns t ON t.thread_id=i.thread_id AND t.turn_id=i.turn_id
         LEFT JOIN thread_items f ON f.thread_id=t.thread_id AND f.turn_id=t.turn_id AND f.item_id=t.final_agent_item_id
         WHERE i.thread_id=? AND i.item_type='userMessage' AND json_extract(i.item_json,'$.clientId')=?
@@ -740,6 +817,8 @@ def _observed_status(row, turn, native, forward=None):
     if turn["status"] in ("failed", "interrupted"):
         return "blocked", "本轮执行失败" if turn["status"] == "failed" else "本轮已中断", turn["completed_at"] or updated
     if turn["status"] == "completed":
+        if turn["completed_at"] is None:
+            return "unconfirmed", summary, updated
         if turn["delivered"]:
             return "review", summary, turn["completed_at"] or updated
         return "blocked", "本轮已结束，尚无已交付的答复", turn["completed_at"] or updated
@@ -747,17 +826,18 @@ def _observed_status(row, turn, native, forward=None):
 
 
 def queue_depths(thread_ids):
+    """A successful, sparse count ({} when empty), or None when the host cannot be read."""
     try:
         with readonly(home() / "queue_1.sqlite") as queues:
             return dict(queues.execute("SELECT thread_id,count(*) FROM queued_items WHERE thread_id IN "
-                                      "(SELECT value FROM json_each(?)) GROUP BY thread_id",
-                                      (json.dumps(thread_ids),)))
+                                       "(SELECT value FROM json_each(?)) GROUP BY thread_id",
+                                       (json.dumps(list(thread_ids)),)))
     except sqlite3.Error:
         return None
 
 
 def queue_status(status, thread, turn, depths, unstarted):
-    depth = None if depths is None else depths.get(thread, 0)
+    depth = depths.get(thread, 0) if depths is not None and thread else None
     if status in ("archived", "waiting", "blocked") or (turn and turn["status"] == "inProgress"):
         return status, depth
     if depth:
@@ -765,6 +845,26 @@ def queue_status(status, thread, turn, depths, unstarted):
     if thread in unstarted and (not turn or unstarted[thread] >= turn["started_at"]):
         return "unconfirmed", depth
     return status, depth
+
+
+def dispatch_availability(turn, depth):
+    if (depth is not None and depth > 0) or (turn and turn["status"] == "inProgress"):
+        return "busy"
+    if (depth == 0 and turn and turn["status"] in ("completed", "interrupted", "failed")
+            and turn["completed_at"] is not None):
+        return "idle"
+    return "unknown"
+
+
+def display_status(status, turn=None, *, assigned=True, excluded=False, is_coordinator=False):
+    if not assigned or excluded or is_coordinator or status in ("ready", "archived"):
+        return None
+    if status == "waiting":
+        return "waiting"
+    if (status in ("completed", "review") and turn and turn["status"] == "completed"
+            and turn["completed_at"] is not None and turn["delivered"]):
+        return "completed"
+    return "running"
 
 
 def status_turn(status, turn, native, depth):
@@ -1137,6 +1237,8 @@ def snapshot(actor=None, view_key=None, *, include_usage=False):
         status, depth = queue_status(status, row["thread_id"], turn, depths, unstarted)
         result["threads"].append({"thread_id": row["thread_id"], "pending_id": row["pending_id"],
                                   "title": title, "status": status, "summary": summary,
+                                  "display_status": display_status(status, turn, assigned=row["status"] != "ready"),
+                                  "availability": dispatch_availability(turn, depth),
                                   "updated_at": datetime.fromtimestamp(stamp, timezone.utc).isoformat()})
         if depth is not None and row["thread_id"]:
             result["threads"][-1]["queued_count"] = depth

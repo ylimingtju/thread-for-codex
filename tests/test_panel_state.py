@@ -33,6 +33,68 @@ def create_indexes(directory, threads):
 
 
 class PanelLifecycle(unittest.TestCase):
+    def test_windows_payload_pins_python(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(environ, CODEX_HOME=directory):
+            with patch("install._windows_file_path", side_effect=lambda path: path):
+                market = windows_marketplace()
+            self.assertEqual(market.name, "windows-marketplace-v3")
+            mcp = json.loads((market / PLUGIN / ".mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(mcp["mcpServers"]["director-panel"]["command"], sys.executable)
+            hooks = json.loads((market / PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+            for name in ("SessionStart","UserPromptSubmit","Stop"):
+                self.assertIn(sys.executable.replace("'", "''"), hooks[name][0]["hooks"][0]["commandWindows"])
+
+    def test_archived_membership_and_native_completion_evidence(self):
+        owner, old, stray, child = [str(uuid4()) for _ in range(4)]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(environ, CODEX_HOME=directory):
+            create_indexes(directory, [(uid,"user","chat") for uid in (owner,old,stray,child)])
+            with closing(sqlite3.connect(Path(directory) / "state_5.sqlite")) as db, db:
+                db.execute("ALTER TABLE threads ADD COLUMN project_id")
+                db.execute("ALTER TABLE threads ADD COLUMN attached_thread_parent_id")
+                db.execute("UPDATE threads SET project_id='p' WHERE id!=?", (stray,))
+                db.execute("UPDATE threads SET archived=1 WHERE id=?", (old,))
+                db.execute("UPDATE threads SET attached_thread_parent_id=? WHERE id=?", (owner,child))
+            self.assertEqual(set(state.native_threads([stray], project_id="p")), {owner,old})
+            self.assertTrue(state.native_threads([], project_id="p")[old]["archived"])
+            self.assertIsNone(state.queue_depths([old]))
+            with closing(sqlite3.connect(Path(directory) / "queue_1.sqlite")) as db, db:
+                db.execute("CREATE TABLE queued_items(thread_id)")
+            self.assertEqual(state.queue_depths([old]), {})
+            with closing(sqlite3.connect(Path(directory) / "thread_history_1.sqlite")) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("INSERT INTO thread_turns VALUES(?,'t','completed',1,2,1,'f')", (owner,))
+                for answer, expected in [("","running"),("\n\t","running"),("已交付","completed")]:
+                    db.execute("DELETE FROM thread_items")
+                    db.execute("INSERT INTO thread_items VALUES(?,'t','f','agentMessage',?,2,2000,2000,2000)",
+                               (owner,json.dumps({"phase":"final_answer","text":answer})))
+                    turn = state.latest_turn(db, owner)
+                    self.assertEqual(state.display_status("review",turn), expected)
+                self.assertIsNone(state.display_status("review",turn,excluded=True))
+                self.assertEqual(state.display_status("waiting",turn), "waiting")
+                self.assertEqual(state.dispatch_availability(turn,None), "unknown")
+                self.assertEqual(state.dispatch_availability(turn,0), "idle")
+                self.assertEqual(state.dispatch_availability(turn,1), "busy")
+            self.assertTrue(all(state.host_capabilities().values()))
+
+    def test_v2_database_copy_includes_wal_and_never_overwrites_v3(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(environ, CODEX_HOME=directory):
+            new = state.panel_db()
+            new.parent.mkdir()
+            old = new.with_name("panel.sqlite3")
+            with closing(sqlite3.connect(old)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE specimen(value)")
+                db.execute("INSERT INTO specimen VALUES('v2')")
+                db.commit()
+                self.assertEqual(state.import_v2_database(), "copied_v2")
+                with state.write_database() as copied:
+                    self.assertEqual(copied.execute("SELECT value FROM specimen").fetchone()[0], "v2")
+                    copied.execute("UPDATE specimen SET value='v3'")
+                self.assertEqual(state.import_v2_database(), "v3")
+                self.assertEqual(db.execute("SELECT value FROM specimen").fetchone()[0], "v2")
+            with state.readonly(new) as copied:
+                self.assertEqual(copied.execute("SELECT value FROM specimen").fetchone()[0], "v3")
+
     @unittest.skipUnless(sys.platform == "win32", "Windows marketplace paths")
     def test_restage_marketplace_with_long_paths(self):
         temp_root = Path(tempfile.gettempdir()).resolve()
@@ -613,7 +675,7 @@ class PanelLifecycle(unittest.TestCase):
                 state.update(worker, status="waiting", summary="选择哪个定义？")
                 history.execute("UPDATE thread_turns SET status='completed',completed_at=11,final_agent_item_id='x'")
                 history.execute("""INSERT INTO thread_items(thread_id,turn_id,item_id,item_type,item_json) VALUES(?, 'turn1','x','agentMessage',
-                                '{"phase":"final_answer"}')""", (worker,))
+                                '{"phase":"final_answer","text":"本轮答复"}')""", (worker,))
                 history.commit()
                 self.assertEqual(state.snapshot(root)["threads"][0]["status"], "waiting")
                 with self.assertRaises(ValueError):
@@ -626,7 +688,7 @@ class PanelLifecycle(unittest.TestCase):
                 self.assertEqual(state.snapshot(root)["threads"][0]["status"], "running")
                 history.execute("UPDATE thread_turns SET status='completed',completed_at=22,final_agent_item_id='z' WHERE turn_id='turn2'")
                 history.execute("""INSERT INTO thread_items(thread_id,turn_id,item_id,item_type,item_json) VALUES(?, 'turn2','z','agentMessage',
-                                '{"phase":"final_answer"}')""", (worker,))
+                                '{"phase":"final_answer","text":"追问答复"}')""", (worker,))
                 history.commit()
                 self.assertEqual(state.snapshot(root)["threads"][0]["status"], "review")
             with closing(sqlite3.connect(Path(directory) / "state_5.sqlite")) as host, host:
@@ -673,7 +735,7 @@ class PanelLifecycle(unittest.TestCase):
                 self.assertEqual(state.snapshot(worker)["director_id"], root)
                 history.execute("UPDATE thread_turns SET status='completed',completed_at=18,final_agent_item_id='answer' WHERE thread_id=?", (worker,))
                 history.execute("""INSERT INTO thread_items(thread_id,turn_id,item_id,item_type,item_json)
-                                VALUES(?, 'first','answer','agentMessage','{"phase":"final_answer"}')""", (worker,))
+                                VALUES(?, 'first','answer','agentMessage','{"phase":"final_answer","text":"审核第三章"}')""", (worker,))
                 history.commit()
                 row = state.snapshot(view_key=key)["threads"][0]
                 self.assertEqual((row["status"], row["summary"]), ("review", "审核第三章"))

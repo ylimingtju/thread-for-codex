@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -68,12 +69,15 @@ def _windows_file_path(path):
     return Path("\\\\?\\" + value)
 
 
-def windows_marketplace():
+def windows_marketplace(root=None):
     """Prepare the Windows checkout payload before Codex copies it into its plugin cache."""
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    market = (codex_home / "codex-director").resolve() / "windows-marketplace"
+    root = root or ROOT
+    version = json.loads((root / PLUGIN / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+    directory = "windows-marketplace" if version == "2.0.0" else "windows-marketplace-v3"
+    market = (codex_home / "codex-director").resolve() / directory
     target = _windows_file_path(market)
-    source = _windows_file_path(ROOT)
+    source = _windows_file_path(root)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="marketplace-", dir=target.parent) as temp:
         stage = Path(temp) / "new"
@@ -110,27 +114,29 @@ def windows_marketplace():
     return market
 
 
-def install_local(codex):
-    market = ROOT
-    previous = None
-    if sys.platform == "win32":
-        market = windows_marketplace()
-        data = subprocess.check_output(
-            [codex, "plugin", "marketplace", "list", "--json"], encoding="utf-8",
-        )
-        # Migrate an earlier manual installation from this checkout to the Windows payload.
-        for entry in json.loads(data)["marketplaces"]:
-            if entry["name"] == "director-local" and Path(entry["root"]).resolve() == ROOT:
-                subprocess.run([codex, "plugin", "marketplace", "remove", "director-local"], check=True)
-                previous = ROOT
-                break
+def install_local(codex, root=None):
+    root = root or ROOT
+    market = windows_marketplace(root) if sys.platform == "win32" else root
+    data = subprocess.check_output([codex, "plugin", "marketplace", "list", "--json"], encoding="utf-8")
+    previous = next((Path(entry["root"]) for entry in json.loads(data)["marketplaces"]
+                     if entry["name"] == "director-local"), None)
+    switching = previous is not None and previous.resolve() != market.resolve()
+    if switching:
+        prior_plugin = installed(codex).get(LOCAL)
+        subprocess.run([codex, "plugin", "marketplace", "remove", "director-local"], check=True)
     try:
         subprocess.run([codex, "plugin", "marketplace", "add", str(market)], check=True)
-    except subprocess.CalledProcessError:
-        if previous:
-            subprocess.run([codex, "plugin", "marketplace", "add", str(previous)])
+        subprocess.run([codex, "plugin", "add", LOCAL], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        if switching:
+            subprocess.run([codex, "plugin", "marketplace", "remove", "director-local"])
+            subprocess.run([codex, "plugin", "marketplace", "add", str(previous)], check=True)
+            if prior_plugin:
+                subprocess.run([codex, "plugin", "add", LOCAL], check=True)
+                if not prior_plugin["enabled"]:
+                    rpc(codex, "config/batchWrite", {"edits": [
+                        {"keyPath": f"plugins.{LOCAL}.enabled", "value": False, "mergeStrategy": "replace"}]})
         raise
-    subprocess.run([codex, "plugin", "add", LOCAL], check=True)
 
 
 def rpc(codex, method, params):
@@ -177,12 +183,26 @@ def main():
     if sys.version_info < (3, 9):
         raise SystemExit("Thread for Codex 需要 Python 3.9 或以上。")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--restore-original", action="store_true", help="切回已安装的作者原版")
+    restore = parser.add_mutually_exclusive_group()
+    restore.add_argument("--restore-original", action="store_true", help="切回已安装的作者原版")
+    restore.add_argument("--restore-v2", type=Path, metavar="DIR", help="从已解压的 v2.0.0 目录回退，保留 3.0 数据")
     parser.add_argument("--codex", help="指定 Codex CLI 的完整路径")
     args = parser.parse_args()
     codex = find_codex(args.codex)
     if not args.restore_original:
-        install_local(codex)
+        root = args.restore_v2.expanduser().resolve() if args.restore_v2 else ROOT
+        manifest = json.loads((root / PLUGIN / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        if manifest["name"] != "codex-director" or (args.restore_v2 and manifest["version"] != "2.0.0"):
+            raise SystemExit("回退目录必须包含 codex-director v2.0.0。")
+        if not args.restore_v2:
+            sys.path.insert(0, str(ROOT / PLUGIN))
+            from panel_state import host_capabilities, import_v2_database
+            data_state = import_v2_database()
+            if data_state == "v3":
+                from project_store import write_store
+                with write_store():
+                    pass
+        install_local(codex, root)
     plugins = installed(codex)
     active, other = (UPSTREAM, LOCAL) if args.restore_original else (LOCAL, UPSTREAM)
     if active not in plugins:
@@ -195,21 +215,22 @@ def main():
     if edits:
         rpc(codex, "config/batchWrite", {"edits": edits})
     plugins = installed(codex)
-    if not plugins[active]["enabled"] or plugins.get(other, {}).get("enabled"):
+    if (not plugins[active]["enabled"] or plugins.get(other, {}).get("enabled")
+            or (active == LOCAL and plugins[active]["version"] != manifest["version"])):
         raise SystemExit("版本切换未生效，请查看 Codex 插件设置。")
     print(f"已启用 {active} {plugins[active]['version']}。已有项目可以继续使用原聊天。")
     if active == LOCAL:
-        # Existing projects must have a revision before their first post-upgrade prompt.
-        sys.path.insert(0, str(ROOT / PLUGIN))
-        from panel_state import panel_db, write_registry
-        if panel_db().is_file():
-            with write_registry():
-                pass
+        if not args.restore_v2:
+            print({"fresh": "首次启用时创建 3.0 数据库。", "v3": "沿用已有 3.0 数据库。",
+                   "copied_v2": "已复制 v2 数据到独立的 3.0 数据库，v2 原库保留。"}[data_state])
+            labels = {"threads": "聊天", "history": "回合", "queue_depth": "队列"}
+            print("宿主索引：" + "，".join(labels[k] + ("可读" if ok else "未确认")
+                                          for k, ok in host_capabilities().items()) + "。")
         print("升级时若 Codex 正在运行，请在现有任务结束后退出并重新打开，让旧聊天载入新版规则。")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, RuntimeError, ValueError) as error:
         sys.exit(str(error))

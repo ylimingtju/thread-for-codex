@@ -1,5 +1,31 @@
 # Thread for Codex · 版本记录 / Release notes
 
+## v3.0.0
+
+[发布与下载 / Releases](https://github.com/ylimingtju/thread-for-codex/releases) · [升级与回退](docs/upgrade.md#中文) · [Upgrade and rollback](docs/upgrade.md#english)
+
+### 简体中文
+
+以虚构项目「小记 Notes」增加深色模式为例，3.0 改变了从提出需求到检查结果的几个步骤。
+
+- **交代下一件事时，协调者还在等回复。** 现在界面串改配色时，测试串可以先准备检查项。协调者按点名和分工选串，确认送达或排队后简报并结束本轮。只有明确要求才等待。
+- **测试串什么时候开始实际验证？** 派工时可以约定「界面交付后再测」。协调者要核对交付条件，仅凭执行串的回复、通知或入队回执无法确认界面已经交付。无法即时触发时，下一次发消息会先核对改口、取消及原有回执，再补派仍需执行的步骤。
+- **决定散在不同聊天里。** 在界面串确认「首次默认跟随系统」后，可以将这项决定带给测试串。首次整理涵盖同项目的归档和已移出聊天，日常按需查询、同步变化。实际 Token 节省幅度待测。
+- **右栏打不开时仍能在聊天中协调。** 右栏精简为「等你回复」「进行中」「已完成」，保留短摘要、原串跳转和独立加载的用量。调整状态、分工和共享决定改在聊天中进行。
+
+可用时沿用 Codex 已开启的原生通知，下次对话补报结果与原串链接。空闲即时接力、免额外模型调用的直接投递、归档恢复及 Windows 3.0 安装、迁移与回退仍待桌面验收。[查看案例](README.md#给小记-notes-加上深色模式)
+
+### English
+
+The fictional 小记 Notes project illustrates how 3.0 handles a request for dark mode.
+
+- **The coordinator used to wait while you had more work to assign.** The UI chat can work on colors while the test chat prepares checks. The coordinator uses named chats and existing roles, confirms delivery or queuing, then ends its turn unless asked to wait.
+- **When should the actual tests start?** Specify that the UI must be ready first. The coordinator checks that condition separately from replies, notifications, and queue entries. If an immediate handoff is unavailable, the next coordinator message triggers a check for changes, cancellations, and prior receipts before any missing step is sent.
+- **Decisions were scattered across chats.** The test chat can receive the decision to follow the system theme on first launch. The initial review covers archived and excluded chats in the same project. Later turns fetch details as needed and pass on changes. Token savings have yet to be measured.
+- **Keep working even if the sidebar fails.** The sidebar has three groups, Waiting for you, In progress, and Completed. It shows summaries and links, with usage loaded separately. Manage task status, responsibilities, and shared decisions in chat.
+
+Codex can provide native notifications where supported and enabled. The coordinator reports pending results with original chat links on your next message. Immediate handoffs while idle, direct updates without another model call, restoring archived chats, and Windows 3.0 installation, migration, and rollback still need desktop verification. [See the example](README.en.md#add-dark-mode-to-小记-notes)
+
 ## v2.0.0
 
 [macOS v2.0.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-macos.zip) · [Windows v2.0.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-windows.zip) · [项目介绍视频 / Project intro video](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-v2.0-promo.mp4)

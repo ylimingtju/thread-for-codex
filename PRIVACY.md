@@ -2,22 +2,20 @@
 
 ## 简体中文
 
-Thread for Codex 的面板和 Hook 在本机处理下列 Codex 记录。
+Thread for Codex 3.0.0 在本机处理项目记录。默认数据目录为 `~/.codex/codex-director`。如果设置了 `CODEX_HOME`，则使用该目录下的 `codex-director`。
 
-- 读取 `.codex-global-state.json` 和 `state_5.sqlite`，识别原生项目归属、聊天标识、标题和归档状态。查询任务时，从 `thread_history_1.sqlite` 读取相应回合的用户请求、最终答复和状态。从本地记录读取模型和 Token 计数，用于用量汇总。
-- 文件撞车提醒和交卷摘要仅从本机 `thread_history_1.sqlite` 的 `fileChange` 记录提取文件路径。插件不打开工作区源码，不使用文件改动内容，也不自行把文件记录上传到外部服务。相关路径可能作为当前 Codex 聊天的提示上下文出现。
-- 在 `~/.codex/codex-director/panel.sqlite3` 保存项目、聊天的派工时间和状态、配对码、分工、共享决定及来源、各执行串的同步位置、协调者已读的交卷回合和线程移出状态。设置了 `CODEX_HOME` 时使用对应目录。「整理线程」在此记录当前协调者的一次性点击确认，30 秒内有效。
-- 「整理线程」无法通过面板直接发送时，才尝试把固定整理指令写入系统剪贴板。插件不读取剪贴板原有内容。
+插件按需读取 `.codex-global-state.json`、`state_5.sqlite`、`thread_history_1.sqlite` 和 `queue_1.sqlite`。文件冲突提醒使用 `fileChange` 中的路径，相关路径可能出现在聊天上下文里。
 
-共享记忆的摘要或变更只提供给同一项目中参与协作的 Codex 聊天。派工、回复和带入上下文仍由 Codex 正常处理。通过插件之外的工具发送给 GitHub、ChatGPT 或其他服务的数据，适用相应服务的政策。用户及其工具决定是否同步或分享工作区生成的文件。
+- **本机读取。** 插件核对 Codex 项目归属、聊天、回合和队列记录，按需读取标题、摘要、问答、相关文件路径及模型用量。首次整理也会评估可确认属于本项目的归档和曾移出协作的聊天。归档恢复另需授权。
+- **本机保存。** 插件数据目录中的 `panel-v3.sqlite3` 可包含升级时复制的记录，以及候选聊天的标题和摘要、职责、共享决定及来源、任务范围和依赖、交付条件、派工尝试与队列标识、交付摘要、验收依据、补报和同步位置。切换版本后两份数据库分别保留。[迁移与回退](docs/upgrade.md#中文)
+- **进入聊天的内容。** 派工正文、相关分工、决定变更和交付摘要可进入同项目的 Codex 对话，由 Codex 处理。右栏提供查看和原串跳转。管理操作在聊天中发起。完成提醒沿用 Codex 的通知设置。
 
 ## English
 
-The Thread for Codex panel and hooks process the following Codex records locally.
+Thread for Codex 3.0.0 processes project records locally. The data directory defaults to `~/.codex/codex-director`, or the `codex-director` folder under `CODEX_HOME` when set.
 
-- The plugin reads `.codex-global-state.json` and `state_5.sqlite` to identify native project membership, chat IDs, titles, and archive status. It reads user requests, final replies, and turn status from `thread_history_1.sqlite` when checking project work. It also reads local model and token counters to show usage.
-- For file overlap warnings and delivery summaries, the plugin extracts file paths from local `fileChange` records in `thread_history_1.sqlite`. It does not open workspace source files, use the contents of file changes, or upload file records to an external service. Relevant paths can appear in the current Codex chat's context.
-- The plugin stores projects, assignment start times, chat status, pairing keys, worker responsibilities, shared decisions with sources, per-worker sync positions, the coordinator's last-read delivery turns, and collaboration exclusions in `~/.codex/codex-director/panel.sqlite3`. When set, `CODEX_HOME` determines the base directory. **Organize threads** records a one-time confirmation for the current coordinator that expires after 30 seconds.
-- If the panel cannot send the **Organize threads** request directly, it tries to write the fixed instruction to the system clipboard. It does not read existing clipboard contents.
+The plugin reads `.codex-global-state.json`, `state_5.sqlite`, `thread_history_1.sqlite`, and `queue_1.sqlite` as needed. File overlap warnings use paths from `fileChange` records. Relevant paths can appear in chat context.
 
-Shared memory summaries and updates go to participating Codex chats within the same project. Codex handles assignments, replies, and the supplied context as part of normal chat processing. Data sent to GitHub, ChatGPT, or other external services through separate tools is subject to those services' policies. Users and their tools control whether workspace files are shared or synced.
+- **Local reads.** The plugin checks Codex project membership, chats, turns, and queue records. It reads titles, summaries, questions and answers, relevant file paths, and model usage as needed. The first review includes archived and previously excluded chats that can be matched to the project. Unarchiving requires separate permission.
+- **Local storage.** In the plugin data directory, `panel-v3.sqlite3` can contain records copied during an upgrade, candidate titles and summaries, responsibilities, decisions and sources, task scope and dependencies, delivery conditions, dispatch attempts, queue IDs, delivery summaries, review evidence, and reporting and sync positions. Both databases remain separate when you switch versions. [Migration and rollback](docs/upgrade.md#english)
+- **Chat context.** Codex processes assignment text, relevant roles, decision changes, and delivery summaries supplied to chats in the project. The sidebar displays progress and opens original chats. Management requests start in chat. Completion alerts follow Codex notification settings.

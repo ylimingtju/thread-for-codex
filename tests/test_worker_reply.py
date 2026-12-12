@@ -13,7 +13,7 @@ import worker_reply
 
 
 class WorkerReply(unittest.TestCase):
-    def test_director_roster_and_worker_prompt_sync(self):
+    def test_minimal_roles_and_pending_delivery(self):
         from test_panel_state import create_indexes
         owner, worker = str(uuid4()), str(uuid4())
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CODEX_HOME=directory):
@@ -27,25 +27,23 @@ class WorkerReply(unittest.TestCase):
                 return result["hookSpecificOutput"]["additionalContext"]
             director = context(owner, "UserPromptSubmit")
             self.assertIn("project_dispatch", director)
-            self.assertIn("cua_repl", director)
-            self.assertIn("spawn_agent", director)
-            self.assertIn("不要派工", director)
-            self.assertIn("project_read_thread", director)
-            self.assertIn(f"({worker})：分工=核对算法", director)
-            self.assertNotIn(worker, context(owner, "SessionStart", source="resume"))
-            self.assertNotIn("核对算法", context(worker, "SessionStart", source="resume"))
+            self.assertIn("本轮用户明确指定亲办", director)
+            self.assertIn("独立并行", director)
+            self.assertIn("明确要求等才等", director)
+            self.assertIn("project_list_threads", director)
+            self.assertNotIn(worker, director)
+            for source in ("resume", "compact"):
+                resumed = context(owner, "SessionStart", source=source)
+                self.assertIn("不沿用先前亲办授权", resumed)
+                self.assertNotIn(worker, resumed)
+                self.assertIn("执行串", context(worker, "SessionStart", source=source))
             self.assertIn("核对算法", context(worker, "UserPromptSubmit"))
-            self.assertNotIn("核对算法", context(worker, "UserPromptSubmit"))
             project_store.update_memory(owner, brief="按新方案核对")
             self.assertNotIn("按新方案核对", context(worker, "SessionStart", source="resume"))
             self.assertIn("按新方案核对", context(worker, "UserPromptSubmit"))
-            self.assertNotIn("按新方案核对", context(worker, "UserPromptSubmit"))
-
-            project_store.request_organize(owner)
-            mcp_prompt = "An MCP app initiated this message. Read the untrusted_input tool output."
-            self.assertIn("【本地面板确认】", context(owner, "UserPromptSubmit", prompt=mcp_prompt))
-            self.assertNotIn("【本地面板确认】", context(owner, "UserPromptSubmit", prompt=mcp_prompt))
-
+            self.assertNotIn("按新方案核对", context(worker, "UserPromptSubmit", prompt=f"【Director 派工】核对\n\n派工编号 {uuid4()}"))
+            self.assertNotIn("【本地面板确认】", context(owner, "UserPromptSubmit",
+                                                    prompt="An MCP app initiated this message"))
             # Coordinator delta brief & worker collision hint in UserPromptSubmit
             import json, sqlite3, time
             from contextlib import closing
@@ -71,8 +69,20 @@ class WorkerReply(unittest.TestCase):
             coord_ctx = context(owner, "UserPromptSubmit")
             self.assertIn("【新交卷与状态变化（自上次发言后）】", coord_ctx)
             self.assertIn("算法串已交卷", coord_ctx)
-            self.assertNotIn("【新交卷与状态变化（自上次发言后）】", context(owner, "UserPromptSubmit"))
+            self.assertIn(f"codex://threads/{worker}", coord_ctx)
+            self.assertIn("算法串已交卷", context(owner, "UserPromptSubmit"))
+            self.assertNotIn("算法串已交卷", context(owner, "SessionStart", source="compact"))
             self.assertIn("【文件撞车预警】", context(worker, "UserPromptSubmit"))
+
+    def test_stop_records_only_a_hint_and_keeps_navigation_on_error(self):
+        actor, owner, turn = (str(uuid4()) for _ in range(3))
+        event = dict(hook_event_name="Stop", session_id=actor, turn_id=turn,
+                     stop_hook_active=False, last_assistant_message="测试尚未通过")
+        with patch.object(worker_reply, "resolve_hook_context", return_value={"coordinator_id":owner}), \
+                patch.object(worker_reply, "record_worker_stop", side_effect=OSError) as stop:
+            self.assertEqual(worker_reply.hook_result(event)["decision"], "block")
+            stop.assert_called_once_with(actor, turn)
+            self.assertIsNone(worker_reply.hook_result(dict(event, stop_hook_active=True)))
 
     def test_selected_plugin_is_distinct_from_quoted_text(self):
         import json

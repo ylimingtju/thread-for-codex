@@ -54,6 +54,7 @@ class TokenUsage(unittest.TestCase):
         self.assertEqual((result["input_tokens"], result["output_tokens"], result["total_tokens"]),
                          (27, 10, 37))
         self.assertFalse(result["partial"])
+        self.assertEqual(result["cached_input_tokens"], 13)
         self.assertEqual(usage_for_threads([(str(self.log), None)])["total_tokens"], 472)
 
     def test_append_truncate_and_missing_source(self):
@@ -82,6 +83,28 @@ class TokenUsage(unittest.TestCase):
         self.assertEqual(usage_for_threads(sources)["models"], [])
         self.log.write_text(tokens(11, (2, 1), (2, 1)))
         self.assertEqual(model_counts(usage_for_threads(sources)), {"unknown": (2, 1, 3)})
+
+    def test_missing_cache_is_unknown_and_does_not_inflate_total(self):
+        def counts(timestamp, total, last):
+            return event(timestamp, "event_msg", {"type":"token_count", "info":{
+                "total_token_usage":total, "last_token_usage":last}})
+        first = {"input_tokens":10, "output_tokens":3}
+        second = {"input_tokens":16, "output_tokens":4, "cached_input_tokens":7}
+        last = {"input_tokens":6, "output_tokens":1, "cached_input_tokens":2}
+        self.log.write_text(turn(1, "a") + counts(2, first, first) + turn(3, "b")
+                            + counts(4, second, last) + counts(5, second, last))
+        sources = [(str(self.log), None)]
+        totals = usage_for_threads(sources + sources)
+        self.assertEqual(totals["total_tokens"], 20)
+        self.assertIsNone(totals["cached_input_tokens"])
+        self.assertEqual({r["model"]:r["cached_input_tokens"] for r in totals["models"]}, {"a":None,"b":2})
+        scoped = usage_for_threads([(str(self.log), 3)])
+        self.assertEqual((scoped["input_tokens"], scoped["cached_input_tokens"], scoped["output_tokens"]), (6,2,1))
+        # A first surviving cumulative record cannot establish the opening balance.
+        self.log.write_text(turn(3, "b") + counts(4, second, None))
+        scoped = usage_for_threads([(str(self.log), 3)])
+        self.assertEqual(scoped["models"], [])
+        self.assertTrue(scoped["partial"])
 
 
 if __name__ == "__main__":

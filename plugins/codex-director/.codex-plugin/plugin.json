@@ -1,6 +1,6 @@
 {
   "name": "codex-director",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "受 Claude Projects 启发，Thread for Codex 在 Codex 项目指挥台中协调线程、分派任务并同步共享决定。 Inspired by Claude Projects, Thread for Codex coordinates Codex project chats, delegates tasks, and syncs shared decisions.",
   "author": {
     "name": "Thread for Codex contributors"
