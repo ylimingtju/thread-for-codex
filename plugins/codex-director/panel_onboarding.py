@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import panel_state as state
+from project_store import canonical_project_id
 
 
 def explicit_reference(actor, turn, prompt=None):
@@ -73,14 +74,8 @@ def listed_threads(actor):
 
 
 def project_ids(ids, listed):
-    # Older desktop versions keep explicit thread assignments outside the native threads table.
     result = {}
-    try:
-        saved = json.loads((state.home() / ".codex-global-state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    if not isinstance(saved, dict):
-        saved = {}
+    saved = state.desktop_settings()
     assignments = saved.get("thread-project-assignments", {})
     hosts = saved.get("thread-project-membership-host-ids", {})
     with state.readonly(state.home() / "state_5.sqlite") as db:
@@ -91,7 +86,13 @@ def project_ids(ids, listed):
                               "OR (thread_source IS NULL AND source='vscode'))", (json.dumps(list(ids)),)):
             uid = row["id"]
             entry = assignments.get(uid, {})
-            saved_id = entry.get("projectId") if entry.get("projectKind") == "local" and hosts.get(uid) == "local" else None
+            if hosts.get(uid) not in (None, "local") or not isinstance(entry, dict):
+                continue
+            if not row["project"] and uid in saved.get("projectless-thread-ids", []):
+                continue
+            saved_id = None
+            if entry.get("projectKind") == "local" and hosts.get(uid) == "local":
+                saved_id = canonical_project_id(entry.get("projectId"), saved)
             known = {p for p in (row["project"], saved_id) if p}
             if uid in listed:
                 project_id = listed[uid].get("projectId")

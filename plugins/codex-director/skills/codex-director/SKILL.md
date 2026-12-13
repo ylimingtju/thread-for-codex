@@ -11,7 +11,9 @@ metadata:
 
 ## 启用项目空间
 
-先调用 `director-panel.project_get_context`。项目按 Codex 原生项目 ID 识别，同项目未归档的主聊天自动纳入。用户主动启用本插件且项目尚无协调者时，用 `project_manage_threads` 将当前聊天设为协调者；已有协调者时沿用，用户明确要求切换时再改。引用、示例和被动加载都不触发设立或切换。
+先调用 `director-panel.project_get_context`。项目按 Codex 原生项目 ID 识别，同项目未归档的主聊天自动纳入。用户主动启用本插件且项目尚无协调者时，只传 `project_manage_threads(set_coordinator=true)` 将当前聊天设为协调者。确认返回的 `current_role` 为 `coordinator` 后，再单独设置简称或分工。已有协调者时沿用，用户明确要求切换时再改。引用、示例和被动加载都不触发设立或切换。
+
+如果 `paired=false`，先核对当前聊天是否属于本机 Codex 项目。若桌面端能确认项目归属而插件仍未配对，明确告知用户登记失败，不要重复派工或声称已创建项目空间。
 
 ## 怎么派活（核心）
 
@@ -46,4 +48,4 @@ metadata:
 4. 用 `project_manage_threads(updates=[…])` 批量更新清晰简称和分工，将确认冗余的串标为 `excluded: true`（繁忙、有未完成任务或用途不清的串先保留）。
 5. 列出保留的新分工、并入的决定和移出的串（附原串链接，说明可在右栏恢复）。
 
-协调者的最终答复在正文和成果链接后空一行，末行原样附上本轮 Hook 提供的「打开项目空间」链接。执行串格式见[执行串规则](references/project-panel.md#执行串)。
+协调者的最终答复在正文和成果链接后空一行，末行原样附上本轮 Hook 提供的「打开项目空间」链接。首次登记本串时，使用登记结果中的 `workspace_url` 作为「打开项目空间」的链接地址。执行串格式见[执行串规则](references/project-panel.md#执行串)。

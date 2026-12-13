@@ -4,7 +4,7 @@
 
 Thread for Codex 的面板和 Hook 在本机处理下列 Codex 记录。
 
-- 读取 `.codex-global-state.json` 和 `state_5.sqlite`，识别原生项目归属、聊天标识、标题和归档状态。查询任务时，从 `thread_history_1.sqlite` 读取相应回合的用户请求、最终答复和状态。从本地记录读取模型和 Token 计数，用于用量汇总。
+- 读取 `.codex-global-state.sqlite`（旧版使用 `.codex-global-state.json`）和 `state_5.sqlite`，识别原生项目归属、聊天标识、标题和归档状态。查询任务时，从 `thread_history_1.sqlite` 读取相应回合的用户请求、最终答复和状态。从本地记录读取模型和 Token 计数，用于用量汇总。
 - 文件撞车提醒和交卷摘要仅从本机 `thread_history_1.sqlite` 的 `fileChange` 记录提取文件路径。插件不打开工作区源码，不使用文件改动内容，也不自行把文件记录上传到外部服务。相关路径可能作为当前 Codex 聊天的提示上下文出现。
 - 在 `~/.codex/codex-director/panel.sqlite3` 保存项目、聊天的派工时间和状态、配对码、分工、共享决定及来源、各执行串的同步位置、协调者已读的交卷回合和线程移出状态。设置了 `CODEX_HOME` 时使用对应目录。「整理线程」在此记录当前协调者的一次性点击确认，30 秒内有效。
 - 「整理线程」无法通过面板直接发送时，才尝试把固定整理指令写入系统剪贴板。插件不读取剪贴板原有内容。
@@ -16,7 +16,7 @@ Thread for Codex 的面板和 Hook 在本机处理下列 Codex 记录。
 
 The Thread for Codex panel and hooks process the following Codex records locally.
 
-- The plugin reads `.codex-global-state.json` and `state_5.sqlite` to identify native project membership, chat IDs, titles, and archive status. It reads user requests, final replies, and turn status from `thread_history_1.sqlite` when checking project work. It also reads local model and token counters to show usage.
+- The plugin reads `.codex-global-state.sqlite` (or `.codex-global-state.json` on older versions) and `state_5.sqlite` to identify native project membership, chat IDs, titles, and archive status. It reads user requests, final replies, and turn status from `thread_history_1.sqlite` when checking project work. It also reads local model and token counters to show usage.
 - For file overlap warnings and delivery summaries, the plugin extracts file paths from local `fileChange` records in `thread_history_1.sqlite`. It does not open workspace source files, use the contents of file changes, or upload file records to an external service. Relevant paths can appear in the current Codex chat's context.
 - The plugin stores projects, assignment start times, chat status, pairing keys, worker responsibilities, shared decisions with sources, per-worker sync positions, the coordinator's last-read delivery turns, and collaboration exclusions in `~/.codex/codex-director/panel.sqlite3`. When set, `CODEX_HOME` determines the base directory. **Organize threads** records a one-time confirmation for the current coordinator that expires after 30 seconds.
 - If the panel cannot send the **Organize threads** request directly, it tries to write the fixed instruction to the system clipboard. It does not read existing clipboard contents.

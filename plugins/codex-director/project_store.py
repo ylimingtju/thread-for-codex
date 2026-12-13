@@ -2,6 +2,7 @@
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from urllib.parse import quote
 import json
 import os
 import re
@@ -58,14 +59,6 @@ def _tables(db):
     return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
-def _global_state():
-    try:
-        data = json.loads((state.home() / ".codex-global-state.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def _mapping(data, key):
     value = data.get(key)
     return value if isinstance(value, dict) else {}
@@ -82,6 +75,14 @@ def _valid_project(value):
     return isinstance(value, str) and value.strip() and not value.startswith(("outside-", "legacy:"))
 
 
+def canonical_project_id(assigned, saved):
+    if not _valid_project(assigned):
+        return None
+    redirects = _mapping(_mapping(saved, "app-server-project-id-by-legacy-project-id-by-host"), "local")
+    redirected = redirects.get(assigned)
+    return redirected if _valid_project(redirected) else assigned
+
+
 def _project_id(row, saved):
     """None means missing evidence. False rules out assignment to a local project."""
     uid = row["id"]
@@ -92,19 +93,18 @@ def _project_id(row, saved):
         return False
     if _valid_project(local_id):
         return local_id
-    if local_id:
+    if local_id or uid in saved.get("projectless-thread-ids", []):
         return False
     if isinstance(assignment, dict):
         assigned = assignment.get("projectId")
         if assignment.get("projectKind") != "local" or not _valid_project(assigned):
             return False
-        redirects = _mapping(_mapping(saved, "app-server-project-id-by-legacy-project-id-by-host"), "local")
-        return redirects.get(assigned, assigned) if _valid_project(redirects.get(assigned, assigned)) else assigned
+        return canonical_project_id(assigned, saved)
     return None
 
 
 def _native(*, ids=(), project_id=None, saved=None):
-    saved = _global_state() if saved is None else saved
+    saved = state.desktop_settings() if saved is None else saved
     ids = set(ids)
     if project_id and not project_id.startswith("legacy:"):
         for uid in _mapping(saved, "thread-project-assignments"):
@@ -173,7 +173,7 @@ def ensure_migrated(db):
     if "workers" in tables:
         for row in db.execute("SELECT * FROM workers ORDER BY updated"):
             workers[row["director"]].append(row)
-    saved = _global_state()
+    saved = state.desktop_settings()
     native = _native(ids=[r["id"] for r in old_dirs] +
                      [r["thread_id"] for entries in workers.values() for r in entries if r["thread_id"]],
                      saved=saved)
@@ -281,7 +281,7 @@ def _project_membership(db, uid, native, saved):
 
 def resolve_project_for_thread(thread_id):
     uid = state.uuid_text(thread_id)
-    saved = _global_state()
+    saved = state.desktop_settings()
     native = _native(ids=[uid], saved=saved).get(uid)
     if not _main_thread(native) or native["archived"]:
         return None
@@ -299,7 +299,7 @@ def resolve_project_for_thread(thread_id):
 
 
 def _members(db, project_id):
-    saved = _global_state()
+    saved = state.desktop_settings()
     rows = db.execute("SELECT * FROM project_threads WHERE project_id=? ORDER BY rowid", (project_id,)).fetchall()
     native = _native(ids=[r["thread_id"] for r in rows if r["thread_id"]], project_id=project_id, saved=saved)
     native = {uid: r for uid, r in native.items() if _project_membership(db, uid, r, saved) == project_id}
@@ -313,7 +313,7 @@ def list_project_native_threads(project_id):
 
 def _actor_project(db, actor):
     actor = state.uuid_text(actor)
-    saved = _global_state()
+    saved = state.desktop_settings()
     native = _native(ids=[actor], saved=saved).get(actor)
     project_id = _project_membership(db, actor, native, saved)
     row = db.execute("SELECT * FROM projects WHERE project_id=?", (project_id,)).fetchone()
@@ -338,7 +338,7 @@ def _project_for_key(db, key):
 
 
 def panel_link_token(project_id):
-    """Issue a stable, local read-only link for a project already verified by the hook."""
+    """Issue a stable, local read-only link after verifying the project."""
     with _read_store() as db:
         row = db.execute("SELECT token FROM project_panel_links WHERE project_id=?", (project_id,)).fetchone()
         if row:
@@ -347,6 +347,11 @@ def panel_link_token(project_id):
         db.execute("INSERT INTO project_panel_links VALUES(?,?) ON CONFLICT(project_id) DO NOTHING",
                    (project_id, secrets.token_urlsafe(24)))
         return db.execute("SELECT token FROM project_panel_links WHERE project_id=?", (project_id,)).fetchone()["token"]
+
+
+def workspace_url(project_id):
+    path = "/project/" + panel_link_token(project_id)
+    return state.WORKSPACE_LINK + "?path=" + quote(path, safe="")
 
 
 def _active_coordinator(project, rows, native):
@@ -953,7 +958,7 @@ def record_queued(actor, thread_id, prompt, queued_at, *, db=None):
 
 def _hook_context(db, actor, project_id):
     project = db.execute("SELECT * FROM projects WHERE project_id=?", (project_id,)).fetchone()
-    saved = _global_state()
+    saved = state.desktop_settings()
     owner = project["coordinator_id"]
     native = _native(ids=[owner] if owner and owner != actor else [], saved=saved)
     owner_row = _registered(db, owner) if owner else None

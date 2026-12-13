@@ -320,8 +320,13 @@ def call(params):
                 updates = {'thread_id': actor, **updates}
             if isinstance(updates, dict) and not updates:
                 raise ValueError('请提供要修改的线程字段。')
-            return project_response(project_store.manage_threads(
-                actor, updates=updates, allow_switch=user_requested_self_switch(actor, updates)))
+            context = project_store.manage_threads(
+                actor, updates=updates, allow_switch=user_requested_self_switch(actor, updates))
+            # The first prompt hook ran before this chat became the coordinator.
+            items = updates if isinstance(updates, list) else [updates]
+            if context["current_role"] == "coordinator" and any(item.get("set_coordinator") for item in items):
+                context["workspace_url"] = project_store.workspace_url(context["project_id"])
+            return project_response(context)
         if name == 'project_update_memory':
             return project_response(project_store.update_memory(actor, **args))
         if name in ('set_thread_status', 'panel_manage_thread'):

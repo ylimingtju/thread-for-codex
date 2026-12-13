@@ -242,11 +242,42 @@ def find_worker(db, owner, thread_id, pending_id):
     return row
 
 
+def desktop_settings(*, bindings=False):
+    """Read one desktop generation. Stale JSON must not restore removed SQLite assignments."""
+    path = home() / ".codex-global-state.sqlite"
+    if not path.is_file():
+        try:
+            data = json.loads((home() / ".codex-global-state.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    # Read only membership metadata, never unrelated desktop settings or prompt history.
+    if bindings:
+        query = """SELECT scope,key,value FROM settings WHERE scope GLOB 'electron-owner-atoms:*'
+                   AND (key='client-thread-bindings-v1' OR key GLOB 'thread-client-id-v1:local%3A*')"""
+    else:
+        query = """SELECT scope,key,value FROM settings WHERE scope='global' AND key IN
+                   ('local-projects','thread-project-assignments','thread-project-membership-host-ids',
+                    'app-server-project-id-by-legacy-project-id-by-host','projectless-thread-ids')"""
+    data = {}
+    with readonly(path) as db:
+        for scope, key, raw in db.execute(query):
+            try:
+                value = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("无法读取 Codex 的项目设置。") from exc
+            if not bindings:
+                expected = list if key == "projectless-thread-ids" else dict
+                if not isinstance(value, expected):
+                    raise ValueError("Codex 的项目设置格式无效。")
+            target = data.setdefault(scope, {}) if bindings else data
+            target[key] = value
+    return data
+
+
 def pending_binding(thread_id=None, *, pending_id=None):
-    try:
-        data = json.loads((home() / ".codex-global-state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    data = desktop_settings(bindings=True)
     matches = set()
     prefix = "thread-client-id-v1:local%3A"
     for name, atoms in data.items():
@@ -1251,6 +1282,8 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     try:
         main()
     except (ValueError, TypeError, OSError, sqlite3.Error) as error:

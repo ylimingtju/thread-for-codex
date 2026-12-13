@@ -78,7 +78,13 @@ def check_permissions(directory):
     assert invoke('project_get_context', director)['structuredContent']['coordinator_id'] is None
     assert invoke('project_manage_threads', director, thread_id=worker, set_coordinator=True)['isError']
     assert invoke('project_manage_threads', director, set_coordinator=True, alias='混入修改')['isError']
-    assert invoke('project_manage_threads', director, set_coordinator=True)['structuredContent']['coordinator_id'] == director
+    registered = invoke('project_manage_threads', director, set_coordinator=True)['structuredContent']
+    assert registered['coordinator_id'] == director
+    token = server.project_store.panel_link_token('project-main')
+    assert registered['workspace_url'] == server.panel_state.WORKSPACE_LINK + '?path=%2Fproject%2F' + token
+    assert 'view_key' not in registered
+    linked = invoke('snapshot', panel_link=token)['structuredContent']
+    assert linked['coordinator_id'] == director and linked['can_edit'] is False
     context = invoke('project_get_context', director)['structuredContent']
     assert 'view_key' not in context
     key = invoke('snapshot', director)['structuredContent']['view_key']
@@ -176,8 +182,10 @@ def check_permissions(directory):
 def check_workspace(directory):
     first, second, extension, restored_host = [str(uuid4()) for _ in range(4)]
     fixture(directory, [(first, '演示项目甲', 'project-a'), (second, '演示项目乙', 'project-b')])
-    for director in (first, second):
-        assert invoke('project_manage_threads', director, set_coordinator=True)['structuredContent']['coordinator_id'] == director
+    for director, project in ((first, 'project-a'), (second, 'project-b')):
+        registered = invoke('project_manage_threads', director, set_coordinator=True)['structuredContent']
+        assert registered['coordinator_id'] == director
+        assert registered['workspace_url'] == server.project_store.workspace_url(project)
     panel = invoke('show_panel', first, host=HOST_OMITTED)['structuredContent']
     assert panel['can_edit'] and panel['actor'] == first
     assert not invoke('open_panel_link', extension, url=server.panel_state.PANEL_LINK)['structuredContent']['paired']

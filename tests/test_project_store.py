@@ -77,6 +77,62 @@ class ProjectStoreTest(unittest.TestCase):
         return store.manage_threads(self.coordinator,
                                     updates={"thread_id":self.coordinator,"set_coordinator":True})
 
+    def write_settings(self, rows):
+        with self.connect(".codex-global-state") as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS settings(
+                       scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key)) WITHOUT ROWID""")
+            db.executemany("INSERT OR REPLACE INTO settings VALUES(?,?,?)",
+                           [(scope, key, json.dumps(value)) for scope, key, value in rows])
+
+    def test_desktop_sqlite_discovery_and_registration(self):
+        import panel_onboarding
+        owner = self.thread("主聊天", project=None)
+        worker = self.thread("新任务", project=None, source="agent_created_thread")
+        remote = self.thread("非本机", project=None)
+        stale = self.thread("旧分配", project=None)
+        local = {"projectKind": "local", "projectId": "legacy-id"}
+        old = {"thread-project-assignments": {
+            uid: dict(local, projectId="old") for uid in (owner, stale)}}
+        (self.home / ".codex-global-state.json").write_text(json.dumps(old), encoding="utf-8")
+        self.write_settings([
+            ("global", "local-projects", {"desktop": {"name": "桌面项目"}}),
+            ("global", "thread-project-assignments", {uid: local for uid in (owner, worker, remote)}),
+            ("global", "thread-project-membership-host-ids", {owner: "local", worker: "local", remote: "ssh"}),
+            ("global", "app-server-project-id-by-legacy-project-id-by-host", {"local": {"legacy-id": "desktop"}}),
+            ("atom", "thread-project-assignments", old["thread-project-assignments"]),
+        ])
+        result = store.manage_threads(owner, updates={"thread_id": owner, "set_coordinator": True})
+        self.assertEqual(result["project_name"], "桌面项目")
+        self.assertEqual(result["coordinator_id"], owner)
+        self.assertEqual({row["thread_id"] for row in result["threads"]}, {owner, worker})
+        self.assertEqual(store.resolve_hook_context(worker)["coordinator_id"], owner)
+        self.assertFalse(store.get_context(stale)["paired"])
+        self.assertFalse(store.get_context(remote)["paired"])
+        self.assertEqual(panel_onboarding.project_ids([owner, worker, remote], {}),
+                         {owner: "desktop", worker: "desktop"})
+        self.write_settings([("global", "thread-project-assignments", {}),
+                             ("global", "projectless-thread-ids", [owner])])
+        self.assertFalse(store.get_context(owner)["paired"])
+
+    def test_invalid_sqlite_settings_do_not_reactivate_old_assignments(self):
+        actor = self.thread("旧项目", project=None)
+        old = {"thread-project-assignments": {actor: {"projectKind": "local", "projectId": "old"}}}
+        (self.home / ".codex-global-state.json").write_text(json.dumps(old), encoding="utf-8")
+        self.write_settings([("global", "thread-project-membership-host-ids", [])])
+        with self.assertRaises(ValueError):
+            store.get_context(actor)
+
+    def test_sqlite_pending_binding_requires_reverse_mapping_in_same_scope(self):
+        target = self.worker
+        owner = "electron-owner-atoms:one"
+        key = "thread-client-id-v1:local%3A" + target
+        self.write_settings([(owner, "client-thread-bindings-v1", {"ticket": target}),
+                             ("electron-owner-atoms:two", key, "ticket")])
+        self.assertIsNone(state.pending_binding(pending_id="ticket"))
+        self.write_settings([(owner, key, "ticket")])
+        self.assertEqual(state.pending_binding(pending_id="ticket"), target)
+        self.assertEqual(state.pending_binding(target), "ticket")
+
     def test_migrate_alongside_and_keep_old_tables(self):
         self.turn(self.coordinator, "旧总讨论", "已回复")
         self.turn(self.sibling, "更近期的总讨论", "已回复", started=5)

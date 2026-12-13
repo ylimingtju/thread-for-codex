@@ -1,5 +1,10 @@
 # Thread for Codex · 版本记录 / Release notes
 
+## 未发布 / Unreleased
+
+- 修复新版 Codex 中项目空间无法登记、准备中的聊天无法关联的问题。插件优先读取桌面端 SQLite 设置，并保留旧版 JSON 支持。首次登记协调者时直接返回项目空间链接。修复 Windows 命令行中文输出编码。
+- Read project assignments and pending chat bindings from the desktop SQLite settings, with JSON support for older versions. Return the project link on initial coordinator registration and use UTF-8 for Windows CLI output.
+
 ## v2.0.0
 
 [macOS v2.0.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-macos.zip) · [Windows v2.0.0 ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-windows.zip) · [项目介绍视频 / Project intro video](https://github.com/ylimingtju/thread-for-codex/releases/download/v2.0.0/thread-for-codex-v2.0-promo.mp4)
