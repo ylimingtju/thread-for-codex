@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-安装 Thread for Codex 3.0.0 后，在 Codex「设置 → Hooks」或命令行 `/hooks` 查看三条规则。若提示规则发生变化，审阅后再信任。[隐私说明](../../../PRIVACY.md#简体中文)
+安装 Thread for Codex 3.0.1 后，在 Codex「设置 → Hooks」或命令行 `/hooks` 查看三条规则。若提示规则发生变化，审阅后再信任。[隐私说明](../../../PRIVACY.md#简体中文)
 
 - `SessionStart` 在恢复聊天或压缩上下文后提示角色和导航方式。协调者按需查询当前任务和变化，上一轮亲办的授权仅适用于当次委托。
 - `UserPromptSubmit` 在你发消息时提供相关分工、项目变化及待核对事项。协调者优先处理取消或改口，核对交付条件、已送达和已排队的步骤，再补接仍获授权的任务。待补报结果附原串链接。
@@ -12,7 +12,7 @@
 
 ## English
 
-After installing Thread for Codex 3.0.0, review the three rules under **Settings → Hooks** or through `/hooks`. Review any changes before trusting the updated rules. [Privacy notes](../../../PRIVACY.md#english)
+After installing Thread for Codex 3.0.1, review the three rules under **Settings → Hooks** or through `/hooks`. Review any changes before trusting the updated rules. [Privacy notes](../../../PRIVACY.md#english)
 
 - `SessionStart` supplies role and link guidance when a chat resumes or its context is compacted. The coordinator looks up current tasks and changes as needed. Permission to handle an earlier task personally applies only to that request.
 - `UserPromptSubmit` provides relevant roles, changes, and pending checks when you send a message. The coordinator handles cancellations and revisions first, then checks delivery conditions, prior sends, and queue entries before assigning any authorized step still due. Pending reports include the original chat link.

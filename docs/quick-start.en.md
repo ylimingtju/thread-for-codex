@@ -2,10 +2,10 @@
 
 [Home and downloads](../README.en.md) · [简体中文](quick-start.md) · [Upgrade and rollback](upgrade.md#english)
 
-## Install Thread for Codex 3.0.0
+## Install Thread for Codex 3.0.1
 
 1. Sign in to Codex desktop. You need Python 3.9 or later and a Codex CLI with support for `codex plugin`. The plugin uses the Python standard library.
-2. Check the version and platform on [GitHub Releases](https://github.com/ylimingtju/thread-for-codex/releases). Extract the entire v3.0.0 package for your system. On macOS, keep the extracted folder in a permanent location.
+2. Check the version and platform on [GitHub Releases](https://github.com/ylimingtju/thread-for-codex/releases). Extract the entire v3.0.1 package for your system. On macOS, keep the extracted folder in a permanent location.
 3. Open a terminal in the folder containing `install.py` and run the command for your system.
 
    | System | Install command |
@@ -41,7 +41,7 @@ Select **打开项目空间** (Open project space) at the end of a coordinator r
 | 进行中 · In progress | Check the summary for work underway, queued, or awaiting a handoff. Ask the coordinator about interruptions. |
 | 已完成 · Completed | Review the delivery. A new assignment returns the worker to In progress. |
 
-The coordinator, unassigned chats, and excluded chats stay outside these groups. Manage collaboration in the coordinator chat. For example, ask “List the current roles and confirmed theme decisions” or “Bring the UI chat back into collaboration.”
+Chats already included in collaboration show their own activity even without an assignment from the current coordinator. Those with no verifiable task appear below the groups as “已纳入” (Included). The coordinator, archived chats, and excluded chats stay outside the groups. Manage collaboration in the coordinator chat. For example, ask “List the current roles and confirmed theme decisions” or “Bring the UI chat back into collaboration.”
 
 If no worker fits, the coordinator can create a visible chat, name it, and record its role when Codex allows it. If creation or queuing is unavailable, the assignment stays pending. With notifications off, pending results are still available for review on your next message.
 
@@ -51,4 +51,4 @@ If no worker fits, the coordinator can create a visible chat, name it, and recor
 - **Sidebar unavailable.** Try the right-hand tab menu or **打开项目空间** in the chat. You can also ask the coordinator for progress in chat. If only usage fails, select **重试用量** (Retry usage).
 - **Next step missing.** Ask the coordinator to check the required delivery, any unanswered questions, and existing dispatch or queue receipts. Check the original chat before repeating an assignment with an uncertain outcome.
 
-[Release notes](../CHANGELOG.md#v300) · [Privacy](../PRIVACY.md#english)
+[Release notes](../CHANGELOG.md#v301) · [Privacy](../PRIVACY.md#english)

@@ -78,11 +78,7 @@ def _tables(db):
 
 
 def _global_state():
-    try:
-        data = json.loads((state.home() / ".codex-global-state.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return state.desktop_settings()
 
 
 def _mapping(data, key):
@@ -532,10 +528,31 @@ def _board(project_id, actor=None, *, refresh=True):
             _, rows, _, _, forwards, _, _, created = loaded
             _persist_dispatches(db, project_id, rows, forwards, created)
             loaded = _load_board(db, project_id)
-    threads, native, owner = _render_board(loaded, actor)
+    threads, native, owner, enrolled = _render_board(loaded, actor)
     with _read_store() as db:
         _display_steps(db, project_id, threads, owner)
+    for row, turn in enrolled:
+        if row["status"] == "ready":
+            _display_enrolled(row, turn)
     return threads, native, owner
+
+
+def _display_enrolled(row, turn):
+    """Show an enrolled chat's own activity without creating a dispatch or a delivery event."""
+    row["enrolled"] = True
+    if row["queued_count"]:
+        row.update(display_status="running", summary=f"原生队列 {row['queued_count']} 项")
+    elif turn and turn["status"] == "inProgress":
+        row.update(display_status="running", updated_at=_iso(turn["started_at"]),
+                   summary=state.task_excerpt(turn["request"]) or "原串正在执行")
+    elif turn and turn["delivered"]:
+        answer = re.sub(r"\[([^\]]+)\]\((?:<[^>]+>|[^)]+)\)", r"\1", turn["final_answer"])
+        row.update(display_status="completed", updated_at=_iso(turn["completed_at"]),
+                   summary="原串交付 · " + state.reply_excerpt(answer))
+    else:
+        note = {"interrupted": "最近一轮已中断", "failed": "最近一轮执行失败",
+                "completed": "最近一轮未见交付答复"}.get(turn["status"] if turn else None, "暂无可核实的任务")
+        row["summary"] = "已纳入 · " + note
 
 
 def _display_steps(db, pid, threads, owner):
@@ -590,6 +607,7 @@ def _render_board(loaded, actor):
     rows.extend(dict(r) for r in registered if not r["thread_id"])
     depths = state.queue_depths(list(native))
     threads = []
+    enrolled = []
     for row, turn in state.observations(rows):
         uid = row["thread_id"]
         source = native.get(uid)
@@ -627,8 +645,11 @@ def _render_board(loaded, actor):
         }
         if uid and uid != owner and not row["excluded"]:
             shaped["status_turn_id"] = state.status_turn(status,turn,source,depth)
+            # Project candidates only have defaults. A recorded membership survives without a dispatch.
+            if owner and uid in by_id and status == "ready" and not assignment:
+                enrolled.append((shaped, turn))
         threads.append(shaped)
-    return threads, native, owner
+    return threads, native, owner, enrolled
 
 
 def _iso(stamp):
@@ -659,11 +680,15 @@ def _context(actor=None, view_key=None, *, include_usage=False, details=True):
         if not project:
             raise ValueError("未找到对应的项目空间。")
         project_id = project["project_id"]
+        if actor and project_id != resolved[0]:
+            raise ValueError("聊天的项目归属已变化，请重新打开项目空间。")
         if actor and view_key:
             key_project = _project_for_key(db, view_key)
             if not key_project or key_project["project_id"] != project_id:
                 raise ValueError("配对码与当前聊天不匹配。")
     rows, native, owner = _board(project_id, actor, refresh=bool(actor) and details)
+    if actor and actor not in native:
+        raise ValueError("无法核实当前聊天仍属于该项目，请重试。")
     titles = {row["thread_id"]: row["display_name"] for row in rows if row["thread_id"]}
     current = next((row for row in rows if actor and row["thread_id"] == actor), None)
     role = "coordinator" if actor and actor == owner else ("worker" if current and not current["excluded"] and owner
@@ -1020,6 +1045,8 @@ def manage_threads(actor, *, updates, panel=False, allow_switch=False):
     with write_store() as db:
         project, rows, native, owner = _require_writer(db, actor, panel=True)
         project_id = project["project_id"]
+        if project_id != resolved[0] or actor not in native:
+            raise ValueError("聊天的项目归属已变化，请重新核实后再登记。")
         if not panel and owner != actor:
             explicit_self = len(updates) == 1 and updates[0] == {"thread_id": actor, "set_coordinator": True}
             if not explicit_self or (owner and not allow_switch):

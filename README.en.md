@@ -1,19 +1,21 @@
-# Thread for Codex 3.0.0
+# Thread for Codex 3.0.1
 
 Give one coordinator your goal in a Codex project. Separate chats handle the work. Follow progress in the sidebar and open the original chat to ask about a result.
 
 [简体中文](README.md) · English
 
-[Quick start](docs/quick-start.en.md) · [Upgrade and rollback](docs/upgrade.md#english) · [Release notes](CHANGELOG.md#v300)
+[Quick start](docs/quick-start.en.md) · [Upgrade and rollback](docs/upgrade.md#english) · [Release notes](CHANGELOG.md#v301)
 
-[v3.0.0 release notes and assets](https://github.com/ylimingtju/thread-for-codex/releases/tag/v3.0.0)
+[v3.0.1 release notes and assets](https://github.com/ylimingtju/thread-for-codex/releases/tag/v3.0.1)
 
 | System | Version | Package | Run from the extracted package folder |
 | --- | --- | --- | --- |
-| macOS | v3.0.0 | [thread-for-codex-macos.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/thread-for-codex-macos.zip) | `python3 install.py` |
-| Windows | v3.0.0 | [thread-for-codex-windows.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/thread-for-codex-windows.zip) | `py -3 .\install.py` in PowerShell |
+| macOS | v3.0.1 | [thread-for-codex-macos.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.1/thread-for-codex-macos.zip) | `python3 install.py` |
+| Windows | v3.0.1 | [thread-for-codex-windows.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.1/thread-for-codex-windows.zip) | `py -3 .\install.py` in PowerShell |
 
-![Thread for Codex 3.0.0 English cover](docs/images/v3/cover-en.jpg)
+**What changed**　The plugin now reads project membership from the new Codex SQLite settings. Older chats already included in collaboration stay visible even without a new assignment from the current coordinator.
+
+![Thread for Codex 3.0.1 English cover](docs/images/v3/cover-en.jpg)
 
 ## Video walkthrough · 3:36
 

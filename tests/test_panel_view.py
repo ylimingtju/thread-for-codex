@@ -36,6 +36,10 @@ const info={
   threads:[
     {thread_id:'owner',status:'completed'},
     {thread_id:'ready',status:'ready'},
+    {thread_id:'enrolled-done',status:'ready',enrolled:true,display_status:'completed',summary:'原串交付 · 已编译'},
+    {thread_id:'enrolled-busy',status:'ready',enrolled:true,display_status:'running',summary:'校验数据'},
+    {thread_id:'enrolled-idle',status:'ready',enrolled:true,display_status:null,summary:'已纳入 · 暂无可核实的任务'},
+    {thread_id:'removed',status:'ready',enrolled:true,display_status:'completed',excluded:true},
     {thread_id:'excluded',status:'waiting',excluded:true},
     {thread_id:'archived',status:'archived'},
     {thread_id:'not-assigned',status:'running',display_status:null},
@@ -54,7 +58,7 @@ const usage={total_tokens:142800,models:[
   {model:'gpt-6.2-sol',input_tokens:60000,output_tokens:28200,total_tokens:88200},
   {model:'很长的模型标识符'.repeat(12),input_tokens:33000,output_tokens:21600,total_tokens:54600}
 ]};
-let panel,entry,receipt,baseCalls=0,usageCalls=0,opens=0,updated=false,bridgeError;
+let panel,entry,receipt,baseCalls=0,usageCalls=0,opens=0,updated=false,switched=false,bridgeError;
 window.addEventListener('message',event=>{
   const source=[panel,entry,receipt].find(candidate=>candidate?.contentWindow===event.source);
   if(!source)return;
@@ -93,6 +97,10 @@ window.addEventListener('message',event=>{
           reply(wrap({paired:false,panel_state:'verify',panel_session:'bound'}));
         }else if(source===entry){
           reply(wrap({...info,token_usage:usage}));
+        }else if(switched){
+          assert(!args.panel_session && !args.view_key,'discard the old project session');
+          reply(wrap({paired:false,panel_state:'unpaired',message:'暂时无法核实当前聊天的项目归属。'}));
+          send(panel,{method:'ui/notifications/tool-result',params:wrap(info)});
         }else{
           assert(args.panel_session==='bound' && !args.view_key,'refresh with the verified session');
           const threads=updated?info.threads.map(row=>row.thread_id==='interrupted'?
@@ -116,8 +124,13 @@ window.addEventListener('message',event=>{
   await poll(()=>p('usage-retry') && !p('usage-retry').hidden);
   assert(panel.contentDocument.querySelectorAll('.bucket').length===3,'exactly three groups');
   assert(group('waiting').querySelector('.count').textContent==='1','delivered reply still waiting on user');
-  assert(group('running').querySelector('.count').textContent==='5','unfinished and unverified legacy rows');
-  assert(group('completed').querySelector('.count').textContent==='2','v3 delivery and verified v2 review');
+  assert(group('running').querySelector('.count').textContent==='6','unfinished work and active enrolled chat');
+  assert(group('completed').querySelector('.count').textContent==='3','include verified enrolled delivery');
+  assert(group('completed').textContent.includes('原串交付 · 已编译'),'real native delivery');
+  assert(group('running').textContent.includes('校验数据'),'active enrolled chat');
+  const idle=p('buckets').querySelector('[data-thread="enrolled-idle"]');
+  assert(idle?.textContent.includes('暂无可核实') && !idle.closest('.bucket'),'idle membership outside task counts');
+  assert(!p('buckets').querySelector('[data-thread="ready"],[data-thread="removed"]'),'no candidate or excluded chat');
   assert(group('running').textContent.includes('本轮已中断') && group('running').textContent.includes('原生队列 2 项'),
     'real interruption and queue causes');
   assert(group('running').textContent.includes('待前置步骤达标'),'preserve a real dependency reason');
@@ -135,6 +148,13 @@ window.addEventListener('message',event=>{
   updated=true;
   panel.contentWindow.dispatchEvent(new Event('focus'));
   await poll(()=>group('completed').textContent.includes('已重新交付'));
+  switched=true;
+  send(panel,{method:'ui/notifications/host-context-changed',params:{conversationId:'other'}});
+  await poll(()=>p('status').textContent.includes('项目归属'));
+  assert(p('full').hidden && !p('title').textContent && !p('buckets').textContent,'discard the old project view');
+  p('retry').click();
+  await poll(()=>!p('retry').hidden);
+  assert(p('full').hidden && !p('title').textContent,'late launch data must not restore the old project');
 
   entry=frame('entry');
   const e=id=>entry.contentDocument.getElementById(id);
@@ -162,7 +182,7 @@ class PanelView(unittest.TestCase):
             self.skipTest("Set PANEL_CHROME to an installed Chromium executable")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            page = PANEL.read_text(encoding="utf-8").replace("__DIRECTOR_VERSION__", "3.0.0")
+            page = PANEL.read_text(encoding="utf-8").replace("__DIRECTOR_VERSION__", "3.0.1")
             for view in ("panel", "entry", "receipt"):
                 (root / f"{view}.html").write_text(page.replace("__DIRECTOR_VIEW__", view), encoding="utf-8")
             fixture = root / "fixture.html"

@@ -166,7 +166,7 @@ const formatTime = new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric
 const shortTokens = new Intl.NumberFormat('en-US',{maximumFractionDigits:1});
 const expanded = new Map(), pending = new Map();
 let data, mode=view==='panel'?'fullscreen':'inline', sequence=0, epoch=0, currentHost;
-let panelSession, manualKey;
+let panelSession, manualKey, readStarted=false;
 let onScreen=true, bridgeReady=false, connecting=false, panelHelp=false, disposed=false;
 let boardSignature, baseRequest, usageRequest, refreshTimer, usageTimer, usageSignature, usageUpdated=0, usageFailed=false;
 const shown=()=>onScreen && !document.hidden;
@@ -194,11 +194,7 @@ function rpc(method,params){
 }
 async function tool(name,args={}){
   const result=await rpc('tools/call',{name,arguments:args});
-  if(result?.isError){
-    const error=new Error(result.content?.[0]?.text || '项目工具未能返回数据。');
-    error.toolRejected=true;
-    throw error;
-  }
+  if(result?.isError)throw new Error(result.content?.[0]?.text || '项目工具未能返回数据。');
   if(!result?.structuredContent)throw new Error('项目工具未返回数据。');
   return result.structuredContent;
 }
@@ -212,6 +208,7 @@ function clearView(){
   $('usage-total').textContent='—';$('usage-total').title='';$('usage-error').textContent='';
   $('usage-bar').replaceChildren();$('usage-rows').replaceChildren();
   $('buckets').replaceChildren();$('receipt').replaceChildren();
+  $('title').textContent=$('owner-name').textContent='';
   panelSession=manualKey=undefined;
   for(const id of ['entry','full','receipt','pair','tip','fallback'])$(id).hidden=true;
   $('pair').open=false;
@@ -220,7 +217,7 @@ function clearView(){
 function hostContext(context){
   if(!context)return;
   const thread=context.conversationId || context.threadId;
-  if(thread && currentHost && thread!==currentHost){
+  if(thread && thread!==currentHost && (currentHost || data || baseRequest)){
     clearView();message('正在读取项目指挥台…');
     currentHost=thread;
     if(bridgeReady)refresh();
@@ -347,12 +344,17 @@ function renderUsage(usage){
 function renderBuckets(){
   const owner=ownerId();
   const visible=data.threads.filter(row=>row && !row.excluded && !row.is_coordinator &&
-    (!owner || row.thread_id!==owner) && row.display_status!==null && row.status!=='archived' && row.status!=='ready');
+    (!owner || row.thread_id!==owner) && row.status!=='archived' &&
+    (row.status==='ready' ? row.enrolled && row.thread_id : row.display_status!==null));
   const lists=Object.fromEntries(groups.map(([key])=>[key,[]]));
-  for(const row of visible)lists[groupOf(row)].push(row);
+  const idle=[];
+  for(const row of visible){
+    if(row.status==='ready' && !row.display_status)idle.push(row);
+    else lists[groupOf(row)].push(row);
+  }
   $('entry-count').textContent=lists.waiting.length?lists.waiting.length+' 项等你回复':visible.length+' 个协作线程';
   if(!full())return;
-  const sig=JSON.stringify(lists);
+  const sig=JSON.stringify([lists,idle]);
   if(sig===boardSignature)return;
   const focus=document.activeElement?.dataset;
   const fragment=document.createDocumentFragment();
@@ -367,6 +369,7 @@ function renderBuckets(){
     for(const row of rows)section.append(makeRow(row,key));
     fragment.append(section);
   }
+  for(const row of idle)fragment.append(makeRow(row,null));
   $('buckets').replaceChildren(fragment);
   $('empty').hidden=visible.length!==0;
   if(focus?.thread || focus?.group){
@@ -489,6 +492,7 @@ function consume(snapshot){
 }
 async function refresh(key){
   if(!bridgeReady || disposed || baseRequest || (!key && !shown()) || (receiptView && (!data?.receipt_turn || data.finished)))return;
+  readStarted=true;
   const current=epoch;
   const args=key?{view_key:key}:snapshotArgs();
   if(receiptView)args.receipt_turn=data.receipt_turn;
@@ -507,7 +511,7 @@ async function refresh(key){
     $('key').value='';consume(snapshot);
   }catch(error){
     if(current!==epoch)return;
-    if(error.toolRejected && !receiptView)clearView();
+    if(!receiptView && !key)clearView();
     message((receiptView?'派工回执读取失败。':'基础数据读取失败。')+error.message,!receiptView);
   }finally{
     if(baseRequest===request)baseRequest=undefined;
@@ -529,14 +533,14 @@ window.addEventListener('message',event=>{
     pending.delete(response.id);clearTimeout(call.timer);
     if(response.error)call.reject(new Error(response.error.message || '宿主调用失败。'));else call.resolve(response.result);
   }else if(response.method==='ui/notifications/tool-result'){
+    // A launch result arriving after a retry must not restore the previous project.
+    if(!receiptView && (readStarted || data))return;
     const result=response.params;
     if(result?.isError && !data){
       message((receiptView?'派工回执读取失败。':'入口未返回基础数据。')+(result.content?.[0]?.text || ''),!receiptView);
       return;
     }
     const seed=result?.structuredContent;
-    // The launch result can arrive after the live widget has already started its own read.
-    if(!receiptView && (baseRequest || data))return;
     if(currentHost && seed?.actor_thread_id && seed.actor_thread_id!==currentHost)return;
     if(seed && (!data || (seed.paired && (seed.project_id!==data.project_id ||
         (receiptView && seed.receipt_turn!==data.receipt_turn))))){

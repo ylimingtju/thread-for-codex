@@ -170,8 +170,23 @@ def check_permissions(directory):
 
 def check_forwarding(directory):
     owner, outside, relay, app, free = [str(uuid4()) for _ in range(5)]
-    fixture(directory, [(owner,'协调者','project-a'), (outside,'其他项目','project-b'), (free,'未关联',None)])
-    invoke('project_manage_threads', owner, set_coordinator=True)
+    fixture(directory, [(owner,'协调者',None), (outside,'其他项目','project-b'), (free,'未关联',None)])
+    local = {'projectId':'project-a','projectKind':'local'}
+    root = Path(directory)
+    (root / '.codex-global-state.json').write_text(json.dumps({'thread-project-assignments':{free:local}}))
+    settings = root / '.codex-global-state.sqlite'
+    with closing(sqlite3.connect(settings)) as db, db:
+        db.execute('CREATE TABLE settings(scope,key,value,PRIMARY KEY(scope,key)) WITHOUT ROWID')
+        db.execute("INSERT INTO settings VALUES('global','thread-project-membership-host-ids',?)",
+                   (json.dumps({owner:'local'}),))
+    assert invoke('show_panel', owner)['structuredContent']['panel_state']=='unpaired'
+    assert invoke('project_manage_threads', owner, set_coordinator=True)['isError']
+    with closing(sqlite3.connect(settings)) as db, db:
+        db.execute("INSERT INTO settings VALUES('global','thread-project-assignments',?)",
+                   (json.dumps({owner:local}),))
+    registered = invoke('project_manage_threads', owner, set_coordinator=True)['structuredContent']
+    assert registered['coordinator_id']==owner and registered['project_id']=='project-a'
+    assert invoke('project_get_context',owner)['structuredContent']['current_role']=='coordinator'
     assert invoke('show_panel', free)['structuredContent']['panel_state'] == 'unpaired'
     with patch.object(server.project_store, 'snapshot', side_effect=sqlite3.OperationalError):
         assert invoke('show_panel', owner)['structuredContent']['panel_state'] == 'load_error'
@@ -195,6 +210,9 @@ def check_forwarding(directory):
     with patch.object(Path,'home',return_value=Path(directory)), patch.object(server.sys,'platform','darwin'), \
             patch.object(server.time,'sleep'):
         for name, fields in [('show_panel', {}), ('open_panel_link', {'url':server.panel_state.PANEL_LINK})]:
+            direct = invoke(name, owner, host=HOST_OMITTED, **fields)['structuredContent']
+            assert direct['coordinator_id']==owner and not direct['can_edit']
+            assert {t['thread_id'] for t in direct['threads']}=={owner}
             seed = invoke(name, relay, host=HOST_OMITTED, **fields)
             assert not seed.get('isError') and seed['structuredContent']['panel_state']=='identity_missing'
             first = event()
@@ -213,6 +231,13 @@ def check_forwarding(directory):
         meta = {'threadId':relay,'conversationId':owner}
         assert server.call({'name':'project_update_memory','arguments':{'brief':'越权'},'_meta':meta})['isError']
         assert not server.call({'name':'snapshot','_meta':meta})['structuredContent']['paired']
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute("INSERT INTO settings VALUES('global','projectless-thread-ids',?)",(json.dumps([owner]),))
+        assert not refresh(event(),panel_session=session)['paired']
+        assert invoke('project_update_memory',owner,brief='归属已撤销')['isError']
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute("UPDATE settings SET value='broken' WHERE key='thread-project-assignments'")
+        assert invoke('snapshot', free)['structuredContent']['panel_state']=='load_error'
 
 
 def check_handoff(directory):

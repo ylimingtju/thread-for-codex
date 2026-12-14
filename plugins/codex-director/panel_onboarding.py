@@ -73,32 +73,20 @@ def listed_threads(actor):
 
 
 def project_ids(ids, listed):
-    # Older desktop versions keep explicit thread assignments outside the native threads table.
+    from project_store import _project_id, _valid_project
+
     result = {}
-    try:
-        saved = json.loads((state.home() / ".codex-global-state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    if not isinstance(saved, dict):
-        saved = {}
-    assignments = saved.get("thread-project-assignments", {})
-    hosts = saved.get("thread-project-membership-host-ids", {})
-    with state.readonly(state.home() / "state_5.sqlite") as db:
-        cols = {c["name"] for c in db.execute("PRAGMA table_info(threads)")}
-        project = "project_id" if "project_id" in cols else "NULL"
-        for row in db.execute(f"SELECT id,{project} AS project FROM threads WHERE archived=0 AND id IN "
-                              "(SELECT value FROM json_each(?)) AND (thread_source IN ('agent_created_thread','user','chatgpt_handoff') "
-                              "OR (thread_source IS NULL AND source='vscode'))", (json.dumps(list(ids)),)):
-            uid = row["id"]
-            entry = assignments.get(uid, {})
-            saved_id = entry.get("projectId") if entry.get("projectKind") == "local" and hosts.get(uid) == "local" else None
-            known = {p for p in (row["project"], saved_id) if p}
-            if uid in listed:
-                project_id = listed[uid].get("projectId")
-                if project_id and (not known or known == {project_id}):
-                    result[uid] = project_id
-            elif len(known) == 1:
-                result[uid] = known.pop()
+    saved = state.desktop_settings()
+    for uid, row in state.native_threads(ids).items():
+        known = _project_id(row, saved)
+        if row["archived"] or known is False:
+            continue
+        if uid in listed:
+            project_id = listed[uid].get("projectId")
+            if _valid_project(project_id) and known in (None, project_id):
+                result[uid] = project_id
+        elif known:
+            result[uid] = known
     return result
 
 

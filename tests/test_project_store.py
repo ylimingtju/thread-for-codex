@@ -134,6 +134,32 @@ class ProjectStoreTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT since FROM project_usage_start WHERE thread_id=?",(self.worker,))
                              .fetchone()[0],3.25)
 
+    def test_sqlite_membership_and_bindings_do_not_mix_desktop_records(self):
+        import panel_onboarding
+        new = self.thread("新聊天",project=None)
+        remote = self.thread("远程",project=None)
+        local = {"projectId":"legacy-id","projectKind":"local"}
+        key = "thread-client-id-v1:local%3A" + new
+        with self.connect(".codex-global-state") as db, db:
+            db.execute("CREATE TABLE settings(scope,key,value,PRIMARY KEY(scope,key)) WITHOUT ROWID")
+            db.executemany("INSERT INTO settings VALUES(?,?,?)",[
+                ("global","thread-project-assignments",json.dumps({t:local for t in (new,remote,self.foreign)})),
+                ("global","app-server-project-id-by-legacy-project-id-by-host",json.dumps({"local":{"legacy-id":"project"}})),
+                ("global","thread-project-membership-host-ids",json.dumps({new:"local",remote:"ssh"})),
+                ("electron-owner-atoms:one","client-thread-bindings-v1",json.dumps({"pending":new})),
+                ("electron-owner-atoms:two",key,json.dumps("pending"))])
+        self.set_coordinator()
+        self.assertEqual(panel_onboarding.project_ids([new,remote,self.foreign],{}),{new:"project"})
+        self.assertIsNone(state.pending_binding(pending_id="pending"))
+        self.assertEqual(store.resolve_hook_context(new)["coordinator_id"],self.coordinator)
+        for uid in (remote,self.foreign):
+            with self.assertRaises(ValueError):
+                store.manage_threads(self.coordinator,updates={"thread_id":uid,"alias":"禁止"})
+        with self.connect(".codex-global-state") as db, db:
+            db.execute("UPDATE settings SET scope='electron-owner-atoms:one' WHERE key=?",(key,))
+        self.assertEqual(state.pending_binding(pending_id="pending"),new)
+        self.assertEqual(state.pending_binding(new),"pending")
+
     def test_discovery_and_mutation_enforce_project_scope(self):
         from_saved = self.thread("桌面项目分配", project=None, source="chatgpt_handoff")
         inactive = self.thread("归档", archived=True)
@@ -695,6 +721,51 @@ class ProjectStoreTest(unittest.TestCase):
             store.check_submission(self.coordinator,direct["attempt_id"])
         with self.assertRaises(ValueError):
             store.delivery_page(self.coordinator)
+
+    def test_enrolled_history_is_visible_without_dispatch_or_delivery(self):
+        self.set_coordinator()
+        candidate = self.thread("仅候选")
+        archived = self.thread("已归档")
+        excluded = self.thread("已移出")
+        for uid in (self.worker, candidate, archived, excluded, self.foreign):
+            self.turn(uid,"历史请求","编译完成。")
+        store.manage_threads(self.coordinator,updates=[
+            {"thread_id":self.worker,"role_note":"编译"},
+            {"thread_id":self.sibling,"excluded":False},
+            {"thread_id":archived,"role_note":"旧稿"},
+            {"thread_id":excluded,"role_note":"已移出","excluded":True}])
+        with self.connect("state_5") as db, db:
+            db.execute("UPDATE threads SET archived=1 WHERE id=?",(archived,))
+        store.candidate_page(self.coordinator)
+        def rows():
+            return {r["thread_id"]:r for r in store.snapshot(self.coordinator)["threads"]}
+        board = rows()
+        self.assertNotIn(archived,board)
+        self.assertNotIn(self.foreign,board)
+        for uid in (candidate,excluded,self.coordinator):
+            self.assertFalse(board[uid].get("enrolled"))
+            self.assertIsNone(board[uid]["display_status"])
+        self.assertEqual(board[self.worker]["status"],"ready")
+        self.assertEqual(board[self.worker]["display_status"],"completed")
+        self.assertIn("编译完成",board[self.worker]["summary"])
+        self.assertTrue(board[self.sibling]["enrolled"])
+        self.assertIsNone(board[self.sibling]["display_status"])
+        self.assertIn("暂无可核实",board[self.sibling]["summary"])
+        self.assertEqual(store.delivery_page(self.coordinator)["events"],[])
+        with self.connect("queue_1") as db, db:
+            db.execute("INSERT INTO queued_items VALUES('item',?)",(self.worker,))
+        self.assertEqual(rows()[self.worker]["display_status"],"running")
+        self.turn(self.sibling,"继续处理",None,started=3,status="inProgress")
+        self.assertEqual(rows()[self.sibling]["display_status"],"running")
+        self.turn(self.sibling,"继续处理",None,started=5,status="interrupted")
+        stopped = rows()[self.sibling]
+        self.assertIsNone(stopped["display_status"])
+        self.assertIn("中断",stopped["summary"])
+        self.turn(self.sibling,"没有交付",None,started=7)
+        self.assertIsNone(rows()[self.sibling]["display_status"])
+        with store._read_store() as db:
+            for table in ("v3_steps","v3_attempts","v3_events"):
+                self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
 
     def test_read_only_snapshot_scopes_status_and_usage(self):
         self.set_coordinator()

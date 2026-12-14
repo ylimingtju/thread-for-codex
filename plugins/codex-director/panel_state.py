@@ -67,6 +67,45 @@ def readonly(path):
     return closing(conn)
 
 
+def desktop_settings(*, bindings=False):
+    """Read the active desktop store afresh. Never fill gaps with an older JSON snapshot."""
+    path = home() / ".codex-global-state.sqlite"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        try:
+            saved = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(saved, dict):
+            raise OSError("本机项目设置格式无效。")
+        return saved
+
+    with readonly(path) as db:
+        if bindings:
+            rows = db.execute("""SELECT scope,key,value FROM settings
+                WHERE scope GLOB 'electron-owner-atoms:*' AND
+                (key='client-thread-bindings-v1' OR key GLOB 'thread-client-id-v1:local%3A*')""")
+        else:
+            rows = db.execute("""SELECT scope,key,value FROM settings WHERE scope='global'
+                AND key IN ('thread-project-assignments','thread-project-membership-host-ids',
+                            'projectless-thread-ids','local-projects',
+                            'app-server-project-id-by-legacy-project-id-by-host')""")
+        saved = {}
+        for scope, key, raw in rows:
+            try:
+                value = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise sqlite3.DataError("本机项目设置无法解析。") from exc
+            if bindings:
+                saved.setdefault(scope, {})[key] = value
+            elif isinstance(value, list if key == "projectless-thread-ids" else dict):
+                saved[key] = value
+            else:
+                raise sqlite3.DataError("本机项目设置格式无效。")
+        return saved
+
+
 def host_capabilities():
     """Check the private read adapters independently. This does not establish permission to send."""
     schemas = {
@@ -314,10 +353,7 @@ def find_worker(db, owner, thread_id, pending_id):
 
 
 def pending_binding(thread_id=None, *, pending_id=None):
-    try:
-        data = json.loads((home() / ".codex-global-state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    data = desktop_settings(bindings=True)
     matches = set()
     prefix = "thread-client-id-v1:local%3A"
     for name, atoms in data.items():

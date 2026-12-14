@@ -1,5 +1,23 @@
 # Thread for Codex · 版本记录 / Release notes
 
+## v3.0.1
+
+[macOS ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.1/thread-for-codex-macos.zip) · [Windows ZIP](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.1/thread-for-codex-windows.zip) · [升级与回退](docs/upgrade.md#中文) · [Upgrade and rollback](docs/upgrade.md#english)
+
+### 简体中文
+
+- **聊天明明在项目里，指挥台却找不到它。** 新版 Codex 将项目设置保存在 SQLite 中。插件现在从这份设置核对聊天归属和本机绑定，仅在 SQLite 文件不存在时读取旧版 JSON。切换项目时会清除旧视图，归属暂时无法确认时可稍后重试。
+- **换了协调者，已纳入的历史串从右栏消失。** 即使当前协调者从未给它派工，右栏也会根据原串的队列、执行状态或交付答复显示进展。没有可核实任务时，聊天仍以「已纳入」保留在三组下方，无需重新派工。
+
+两个右栏入口已通过离线渲染检查。Codex 桌面端实际交互和 Windows 真机安装、升级、回退仍待验证。
+
+### English
+
+- **Codex showed a chat in the project, but the dashboard could not find it.** The plugin now reads project membership and local chat bindings from the SQLite settings used by newer Codex versions. It reads the older JSON file only when the SQLite file is absent. Switching projects clears the previous view. If membership is unclear, try again shortly.
+- **Older chats disappeared after a coordinator change.** Chats already included in collaboration stay visible even if the current coordinator has never assigned them work. The sidebar uses their own queue, activity, or delivered reply. A chat with no verifiable task stays below the three groups with an “已纳入” (Included) label.
+
+Both sidebar entry points passed offline rendering checks. Live interaction in Codex desktop and installation, upgrade, and rollback on Windows still need verification.
+
 ## v3.0.0
 
 [发布与下载 / Releases](https://github.com/ylimingtju/thread-for-codex/releases) · [升级与回退](docs/upgrade.md#中文) · [Upgrade and rollback](docs/upgrade.md#english)

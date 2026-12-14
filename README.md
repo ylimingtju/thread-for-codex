@@ -1,19 +1,21 @@
-# Thread for Codex 3.0.0
+# Thread for Codex 3.0.1
 
 在一个 Codex 项目里，把目标交给协调者，让不同聊天分头处理。你可以随时看进度，点回负责的聊天追问细节。
 
 简体中文 · [English](README.en.md)
 
-[快速上手](docs/quick-start.md) · [升级与回退](docs/upgrade.md#中文) · [更新说明](CHANGELOG.md#v300)
+[快速上手](docs/quick-start.md) · [升级与回退](docs/upgrade.md#中文) · [更新说明](CHANGELOG.md#v301)
 
-[v3.0.0 发布说明与附件](https://github.com/ylimingtju/thread-for-codex/releases/tag/v3.0.0)
+[v3.0.1 发布说明与附件](https://github.com/ylimingtju/thread-for-codex/releases/tag/v3.0.1)
 
 | 系统 | 版本 | 安装包 | 解压后在安装包根目录运行 |
 | --- | --- | --- | --- |
-| macOS | v3.0.0 | [thread-for-codex-macos.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/thread-for-codex-macos.zip) | `python3 install.py` |
-| Windows | v3.0.0 | [thread-for-codex-windows.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.0/thread-for-codex-windows.zip) | PowerShell 中运行 `py -3 .\install.py` |
+| macOS | v3.0.1 | [thread-for-codex-macos.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.1/thread-for-codex-macos.zip) | `python3 install.py` |
+| Windows | v3.0.1 | [thread-for-codex-windows.zip](https://github.com/ylimingtju/thread-for-codex/releases/download/v3.0.1/thread-for-codex-windows.zip) | PowerShell 中运行 `py -3 .\install.py` |
 
-![Thread for Codex 3.0.0 中文封面](docs/images/v3/cover-zh.jpg)
+**本次修复**　新版 Codex 的项目归属识别已适配 SQLite。已纳入协作的历史串即使没收到当前协调者的派工，也能在右栏找到。
+
+![Thread for Codex 3.0.1 中文封面](docs/images/v3/cover-zh.jpg)
 
 ## 视频演示 · 3 分 36 秒
 

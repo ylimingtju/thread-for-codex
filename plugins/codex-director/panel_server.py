@@ -487,13 +487,13 @@ def call(params):
             data = open_registered(data, args['thread_id'])
             label = '已请求打开聊天。' if data['opened'] else '桌面端未能打开聊天。'
         elif not data.get('paired'):
-            return panel_notice('unpaired', '当前聊天尚未关联本机项目。请从所属项目的聊天中打开，或在 Codex 中将聊天移入项目后重试。')
+            return panel_notice('unpaired', '暂时无法核实当前聊天的项目归属。新建聊天请稍后重试，也可从所属项目的聊天中打开。')
         else:
             label = f"{data['project_name']} · 项目指挥台"
     except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
         if panel and name != 'open_thread' and isinstance(meta, dict) and meta.get('hostId', 'local') == 'local':
             if isinstance(exc, (KeyError, sqlite3.Error, OSError)):
-                return panel_notice('load_error', '读取本机聊天索引或项目数据库失败，请稍后重试。')
+                return panel_notice('load_error', '读取本机项目设置、聊天索引或项目数据库失败，请稍后重试。')
             return panel_notice('identity_missing', str(exc))
         label = '无法读取本地项目空间。' if isinstance(exc, (KeyError, sqlite3.Error, OSError)) else str(exc)
         return {'isError': True, 'content': [{'type': 'text', 'text': label}]}
